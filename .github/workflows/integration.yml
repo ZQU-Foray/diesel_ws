@@ -187,8 +187,11 @@ jobs:
         run: |
           set -eu
           pkgs=$(find src -name package.xml | wc -l)
-          got=$(find install -maxdepth 2 -name setup.bash | wc -l)
-          echo "src/ 下 package.xml：${pkgs}；install/ 下 setup.bash：${got}"
+          echo "src/ 下 package.xml：${pkgs}"
+          echo "install/ 顶层："; ls install | head -5
+          find install -name setup.bash | head -10
+          got=$(find install -name setup.bash | wc -l)
+          echo "install/ 下 setup.bash：${got}"
           if [ "${got}" -eq 0 ]; then
             echo "::error::集成 CI 没有产出任何构建结果"
             exit 1
