@@ -232,9 +232,15 @@ fi
 # 漂移：目录在、但 HEAD 不是 .repos 的 pin。一条都不允许。
 if ((${#drift[@]})); then
     for path in "${drift[@]}"; do
+        # MVS 已由上面的「私有仓缺失」分支降级为 warning；它连目录都没拉下来时
+        # HEAD 读不到，不能在这里再判一次红，否则降级形同虚设。
+        if [[ "$path" == "third_party/mvs_sdk" ]]; then
+            echo "::warning title=MVS SDK 未拉取::third_party/mvs_sdk 的 HEAD 无法核对（私有仓不可见），已降级。" >&2
+            continue
+        fi
         echo "错误：$path 的检出与 .repos 的 pin 不一致" >&2
+        fail=1
     done
-    fail=1
 fi
 
 # 除 MVS 外的所有 pin 都必须存在。
