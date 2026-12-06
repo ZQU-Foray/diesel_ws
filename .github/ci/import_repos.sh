@@ -31,10 +31,8 @@ set -euo pipefail
 
 DIESEL_WS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-if ! command -v vcs >/dev/null 2>&1; then
-    echo "缺少 vcstool，请先安装：pip install vcstool" >&2
-    exit 1
-fi
+# 检出走纯 git（见下方 import_one），不依赖 vcstool；只有最后的
+# `vcs export --exact` 诊断输出用得到它，缺了也不影响判定。
 
 if [[ -n "${GH_TOKEN:-}" ]]; then
     # actions/checkout 会把 token 备份进 $RUNNER_TEMP 下的一份 git config，并在每个
@@ -60,6 +58,16 @@ fi
 
 cd "$DIESEL_WS_ROOT"
 
+# actions/checkout 会把 token 以 **local** 配置写进工作区仓库的 .git/config：
+#   git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+# 这条配置对工作区下所有子目录生效（git 沿目录层级向上找 .git/config），
+# 于是每个 `git clone` 子进程都会继承它。叠上我们自己的 token 会变成
+# `remote: Duplicate header` + HTTP 400（首跑就是这么挂的），叠不上也会让
+# clone 行为变得不可预期。这里直接清掉本地条目——clone 不依赖工作区配置，
+# 真正的认证由上面的 GIT_CONFIG_* 环境变量（只作用于本脚本及其子进程）提供。
+git config --local --unset-all 'http.https://github.com/.extraheader' 2>/dev/null || true
+git config --local --unset-all 'http.https://github.com.extraheader' 2>/dev/null || true
+
 # 必须先建出 .repos 里每条 pin 的目标目录，再 import。
 # vcstool 0.3.0 的 vcs_base.run_command：`if not os.path.exists(cwd): cwd = None`，
 # 而 GitClient.clone 的命令是 `git clone <url> '.'`。当目标目录（如全新的 src/foo）
@@ -83,26 +91,62 @@ echo "DIESEL_WS_ROOT=$DIESEL_WS_ROOT"
 
 
 echo "== vcs import（按 .repos）"
-# --workers 1 不是性能妥协，是正确性要求。
-# vcstool 默认按 CPU 数开 worker 线程并发 clone，而 GitClient.clone 的命令是
-# `git clone <url> '.'`——依赖进程的当前目录。多个 worker 并发时，先拿到锁的那个
-# 在正确目录里建仓，其余线程看到目标目录「已被别人占用」，git 就在错误的目录里执行，
-# 报 `destination path '.' already exists and is not an empty directory`。
-# CI 首两轮的实际表现正是这样：19 条里只有先抢到锁的 4 条成功
-# （diesel_decision / diesel_interfaces / diesel_robots / livox_sdk2），其余全挂。
-# 本地串行、src/ 已存在，所以复现不出来。
-env | grep -E '^(GIT|HOME|PWD|GH_|CI)=' | sort | sed 's/GH_TOKEN=.*/GH_TOKEN=***/'
-echo "pwd=$(pwd)"
-echo "vcs=$(command -v vcs)  version=$(python3 -c 'import vcstool,os;print(getattr(vcstool,"__version__","?"), os.path.dirname(vcstool.__file__))' 2>&1)"
-git config --global --list 2>/dev/null | grep -E "extraHeader|url\." | head -5 || true
-ls -la "$DIESEL_WS_ROOT/src" | head -5
-vcs import --workers 1 --input "$DIESEL_WS_ROOT/.repos" "$DIESEL_WS_ROOT" || true
-echo "== 导入后目录快照"
-for d in src third_party; do printf "%s: %s entries\n" "$d" "$(ls -1 "$DIESEL_WS_ROOT/$d" 2>/dev/null | wc -l)"; done
-ls -la "$DIESEL_WS_ROOT/src/diesel_localization" 2>/dev/null | head -4 || echo "(diesel_localization 不存在)"
+# 用 `vcs import --workers 1` 在 CI 里仍然并发过（进度条 19 个点同时出现），
+# 表现为「字典序前 4 条成功、其余全部 destination path '.' already exists」。
+# 这是 vcstool 0.3.0 实现的并发缺陷（GitClient.clone 执行 `git clone <url> '.'`，
+# 依赖进程当前目录），本地串行能过、CI 复现不出来也无法从外部修。
+# 与其继续猜，不如用不依赖 vcstool 的确定性做法：逐条在目标目录里
+# `git init` + `remote add` + `fetch <pin>` + `checkout`，一次只跑一条，
+# 失败能定位到具体仓，也不会污染仓库根。
+import_one() {
+    local path="$1" url="$2" version="$3" target="$DIESEL_WS_ROOT/$path"
+    mkdir -p "$target"
+    # 只在空目录里初始化：重复执行脚本不该误删已有工作区。
+    if [[ ! -d "$target/.git" ]]; then
+        if [[ -n "$(ls -A "$target" 2>/dev/null)" ]]; then
+            echo "跳过（非空且不是 git 仓）：$path" >&2
+            return 1
+        fi
+        git -C "$target" init -q
+        git -C "$target" remote add origin "$url"
+    fi
+    git -C "$target" remote set-url origin "$url"
+    # 先按分支取，pin 可能是 tag 或裸 SHA：fetch 裸 SHA 需要服务端允许，
+    # 失败时退回 `fetch --depth 1 origin <version>`（CI 不需要历史）。
+    if ! git -C "$target" fetch -q --depth 1 origin "$version" 2>/dev/null; then
+        git -C "$target" fetch -q --tags origin '+refs/heads/*:refs/remotes/origin/*' || return 1
+    fi
+    git -C "$target" checkout -q "$version" 2>/dev/null ||
+        git -C "$target" checkout -q FETCH_HEAD || return 1
+}
+
+failed_pins=()
+while IFS=$'\t' read -r path url version; do
+    [[ -n "$path" ]] || continue
+    printf '  %-34s ' "$path"
+    if import_one "$path" "$url" "$version"; then
+        printf 'OK (%s)\n' "$(git -C "$DIESEL_WS_ROOT/$path" rev-parse --short HEAD)"
+    else
+        printf 'FAIL\n'
+        failed_pins+=("$path")
+        echo "   ↳ $url @ $version" >&2
+    fi
+done < <(python3 - "$DIESEL_WS_ROOT/.repos" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    data = yaml.safe_load(handle)
+for path, spec in data["repositories"].items():
+    print(f"{path}\t{spec['url']}\t{spec['version']}")
+PY
+)
+echo "逐条导入：$(( ${#failed_pins[@]:-0} )) 条失败"
 
 echo "== 实际 pin（vcs export --exact）"
-vcs export --exact "$DIESEL_WS_ROOT" | tail -n +2 || true
+if command -v vcs >/dev/null 2>&1; then
+    vcs export --exact "$DIESEL_WS_ROOT" | tail -n +2 || true
+fi
 
 # ---- 逐条断言 .repos 的 pin 都落地 ----
 missing=()
