@@ -27,8 +27,12 @@
   - 本机模拟检出实测：43/44 包通过，`diesel_vision_frontend` 因 CI 缺 ONNX Runtime C++
     头文件（pip 的 wheel 不带）显式记为「未构建 = 非通过」；负向自检（注入编译错误）
     `BUILD_EXIT=2` 变红
+  - 2026-12-06 CI 实跑（PR #8，run 47622411375）：`ros:humble` 容器内 8m24s 绿，
+    `src/` 45 个 `package.xml`、18/19 条 pin 导入成功（仅 MVS 降级警告）、
+    构建 `43 packages finished`、产出复核 43/43
   - 仍待办：`colcon test` 未启用（当前 pin 上测试未全绿），workflow 里留 TODO；
-    `ros:humble` 容器内的 rosdep 一次装全尚未实测，见 `decision.md` 同日条目
+    `diesel_vision_frontend` 因缺 ONNX Runtime C++ 头文件显式列为未构建；
+    `rmoss_gz_plugins` 的 `package.xml` 漏声明 ignition 依赖（上游缺陷，待上游修）
 - [x] 集成 CI 的构建脚本与导入脚本（`.github/ci/`）
   - `import_repos.sh`：token 注入不落盘、submodule 校验到父仓记录的 pin、
     `.repos` 逐条断言落地、MVS 缺失降级

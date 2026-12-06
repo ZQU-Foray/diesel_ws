@@ -427,6 +427,27 @@ Consequences:
 - 负向自检：往 `src/diesel_navigation/src/astar_planner.cpp` 注入语法错误 →
   `BUILD_EXIT=2`、`Failed <<< diesel_navigation`；把 `.repos` 里一条 URL 改成不存在的仓 →
   `.github/ci/import_repos.sh` `exit 1`、`错误：.repos 中的 src/sdformat_tools 未导入`。
-- 未验证（只能靠 PR 的 CI 首跑）：`ros:humble` 容器里 `rosdep install` 能否一次装全、
-  容器内 `pip install vcstool colcon-common-extensions` 与 ROS 自带 python 的兼容性。
-  首跑若挂在环境依赖上，按「已知首跑问题」记录，不改判定逻辑。
+- CI 实跑（PR #8，`ros:humble` 容器，run 47622411375，8m24s，绿）：
+  `src/` 下 45 个 `package.xml`；逐条导入 18/19 成功（仅 `third_party/mvs_sdk`
+  因组织私有仓对 `GITHUB_TOKEN` 不可见而缺，按设计降级为 warning）；
+  `Summary: 43 packages finished [5min 23s]`；产出复核「预期 43 / 实际 43」；
+  `diesel_vision_frontend` 以 `::warning` 显式列为未构建。
+- 容器内三处只在 CI 才暴露、已修掉的问题（本地都复现不出来）：
+  1. `actions/checkout` 把 token 写进工作区 `.git/config` 的
+     `http.https://github.com/.extraheader`，与脚本自注入的头叠加 →
+     `remote: Duplicate header: "Authorization"` + HTTP 400。改为先清掉本地条目。
+  2. rosdep 预检把上游 `package.xml` 骨架写进 `src/<path>/`，真正的导入看到
+     「非空且非 git 目录」只能跳过 —— 这才是「只有前几条成功」的真因。
+     骨架改放 `$RUNNER_TEMP/rosdep-skeleton`。
+  3. `vcs import` 在容器里即便 `--workers 1` 仍并发，且 clone 依赖进程当前目录。
+     改为逐条 `git init` + `fetch` + `checkout`，不依赖 vcstool 的并发行为。
+- `rmoss_gz_plugins` 的 `CMakeLists.txt` 直接 `find_package(ignition-gazebo6/msgs8/
+  transport11 REQUIRED)`，但 `package.xml` 未声明这些依赖，rosdep 永远装不到；
+  连带 `diesel_platform_core`、`loam_interface`、`livox_ros_driver2` 一起 abort。
+  属上游清单缺陷（应由上游修 `package.xml`），本仓 CI 显式装 Ubuntu 22.04 对应的
+  Ignition Fortress 开发包补齐环境。
+- `scripts/check_repos_drift.sh` 在 CI 里是空跑的：它靠 `vcs export --exact` 推断
+  remote，而集成作业的检出是 detached、只拉单个 pin，vcs 整批报
+  `Could not determine remote` → 19 条全计入「未导入」却仍打印「无漂移」并 exit 0。
+  改为在导入脚本里逐条比 `git rev-parse HEAD` 与 `.repos` 的 `version`；
+  `mvs_sdk` 未拉取时不参与该判定（否则会推翻「MVS 缺失只警告」的取舍）。
