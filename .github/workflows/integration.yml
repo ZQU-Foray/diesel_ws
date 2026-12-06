@@ -193,7 +193,9 @@ jobs:
           echo "预期落进 install/ 的包数：${expect}"
           got=0
           for name in $(bash .github/ci/build.sh --list-expected); do
-            if [ -f "install/${name}/local_setup.bash" ]; then
+            # 只看目录在不在，不假设前缀里必须叫哪种 setup 文件：
+            # ament_cmake 与 ament_python 的前缀内容不同，写死文件名会误判。
+            if [ -d "install/${name}" ]; then
               got=$((got + 1))
             else
               echo "::notice title=缺 install 前缀::${name} 没有产出 install 前缀"
