@@ -7,9 +7,11 @@
 
 - 整机 tag：尚未产生（M6）。
 - 第三方 pin：见下表，完整清单以 `.repos` 为准（2026-11-12 补入 7 个上游 ROS 包 + `small_gicp`）。
-- 自研仓 pin（2026-11-14 视觉前后端分家后首次入账）：`diesel_interfaces` `752f8a4`、
-  `diesel_platform` `58e617f`、`diesel_vision_frontend` `ac11181`、`diesel_vision_backend` `b97bed6`。
-  这四个仓的 dev 均已过 CI；其余自研仓仍待接口冻结后按同样方式入账。
+- 自研仓 pin（2026-12-06 补全，自研仓全部入账）：`diesel_interfaces` `752f8a4`、
+  `diesel_platform` `403f408`、`diesel_localization` `7f4d81a`、`diesel_vision_frontend` `ac11181`、
+  `diesel_vision_backend` `b97bed6`、`diesel_navigation` `66c2e5a`、`diesel_decision` `490fde0`、
+  `diesel_robots` `3311fe5`（均为 dev 上已过 CI 的 commit；后两仓是纯文档仓）。
+  `diesel_ml` 是模型权重训练仓（几十 MB 的权重/数据集会撑爆元仓），**不入账**，依据见 `decision.md`。
 
 | 依赖 | commit | 说明 |
 |---|---|---|
@@ -24,6 +26,20 @@
 | `sdformat_tools` | `47c2d1a37372281e5627d444f7537efc0bba11df` | SDF 转换工具 |
 | `small_gicp` | `fa0cfc983417c044b6036f71dfa448038bb9c820` | 纯头文件 GICP，供 `pb2025_sentry_nav` 取用 |
 | `image_common` | `28775054b0f85565f2a0213d2ab8a965e848dc5b` | `camera_info_manager`，供 `rmoss_cam` 取用 |
+
+### 自研仓（均为 `dev` 上已过 CI 的 commit）
+
+| 仓 | commit | 层 | 说明 |
+|---|---|---|---|
+| `diesel_interfaces` | `752f8a4d420477504ffcdcece9a67d706ebde1ab` | X2 | 视觉契约 v0.1.0 草案（PR #5） |
+| `diesel_platform` | `403f4081ec5a3a60b29d584df850cd68824ca98e` | L1 | PR #8（B0–B8 缺陷修复）后的 dev 头；2026-12-06 由 `58e617f` 前进 |
+| `diesel_localization` | `7f4d81ac268ef4f6a11e1681a426fe09b32f8a9d` | L2 | PR #13 后的 dev 头；2026-12-06 入账 |
+| `diesel_vision_frontend` | `ac11181eaa732750654ad5d7389ae5e374723436` | L3 | 检测 + PnP |
+| `diesel_vision_backend` | `b97bed6c90e830ed6f4f988389621de976476255` | L4 | 融合 + 跟踪 + 瞄准 |
+| `diesel_navigation` | `66c2e5a25b8998a2f961fa9389a8605ee6a146fa` | L4 | 2026-12-06 入账 |
+| `diesel_decision` | `490fde0604bad367d23d590cc27e897907a9b250` | L5 | 纯文档仓（无 `package.xml`） |
+| `diesel_robots` | `3311fe5d11bad7489dc646c24426430300c75d3b` | R | 装配根，纯文档仓 |
+| `diesel_ml` | — | — | **不入账**：模型训练仓，产物不进元仓，见 `decision.md` |
 
 ## 格式（首个 tag 后）
 
