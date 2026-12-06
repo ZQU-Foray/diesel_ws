@@ -245,3 +245,100 @@ Rejected:
 Source:
 - PR #8/#2（两仓收敛）→ 仓改名 → PR #9/#3（仓名与包名迁移）
 - PR #5（`diesel_interfaces` 视觉契约）、PR #10（`diesel_vision_backend` 融合与快照）
+
+---
+
+## Decision
+
+Date: 2026-12-06
+
+Context:
+
+`scripts/check_repos_drift.sh` 实测：**未导入 5 项**（`third_party/mvs_sdk`、
+`diesel_interfaces`/`diesel_platform`/`diesel_vision_frontend`/`diesel_vision_backend`）、
+**未入账 1 项**（`diesel_localization`，本地 remote 经 `ghproxy.net` 反代）。也就是说本仓
+`.repos` 已经写不进「一棵能编的工作区」：手工 clone 过的自研仓只在某人机器上存在，
+换台机器 `vcs import` 出来的 `src/` 里没有任何 `package.xml`。同时 `diesel_platform@58e617f`
+已经不是任何已生效的 dev 提交（PR #7 合并后 dev 又被 #6、#8 推进），
+`diesel_navigation`/`diesel_decision`/`diesel_robots` 三仓也从未入账；本地
+`src/image_common` 同样停在非 pin 的 `39055ff`。
+
+Decision:
+
+1. **自研仓全部入账，pin 一律用完整 40 位 SHA。** 新增 `diesel_localization@7f4d81a`、
+   `diesel_navigation@66c2e5a`、`diesel_decision@490fde0`、`diesel_robots@3311fe5`；
+   原有四条从 7 位短 SHA 补成完整 SHA。
+2. **`diesel_platform` 由 `58e617f` 前进到 `403f408`**（PR #8 合并后的 dev 头）。
+3. **`diesel_localization` pin 到 dev 头而不是本地原有的 `f48cbaa`**：本地检出停在
+   `feat/diesel-naming` 分支的 `f48cbaa`，它是 dev 的祖先（PR #11 已合并），后面还差
+   PR #12（文档口径）与 PR #13（可观性投影只作用于配准修正量 + 力臂口径统一）两轮修复。
+4. **`diesel_decision` / `diesel_robots` 入账**（dev 上 0 个 `package.xml`），
+   **`diesel_ml` 不入账**。
+5. 本地 `src/diesel_localization`、`src/image_common` 的 `origin` 由反代 URL 改回直连 URL，
+   检出对齐到 pin（`7f4d81a` / `2877505`）。
+
+Reason:
+
+- **短 SHA 本身就是漂移。** 漂移检查把 `vcs export` 吐出的完整 SHA 与清单里的短 SHA
+  直接字符串比对；只要清单写 7 位，干净工作区也会被判「漂移」——11 月的自研仓入账从未
+  在干净树上验证过（只看过本机那棵手工 clone 的树，而它本身缺 5 个仓）。
+  实测：拿旧清单检查一棵刚按新清单 `vcs import` 的干净树，8 条自研仓全部报漂移。
+  改成完整 SHA 后同一棵树 `结论：19 条 pin 无 commit 漂移（未导入 0 项，未入账 0 项）`。
+- **`diesel_platform` 为什么换 `403f408`**（§6.3 要求说明换版本理由）：旧 pin `58e617f`
+  是 PR #7 的合并提交，此后 dev 被 PR #6（GigE 相机 tick 频率）与 PR #8（B0–B8 缺陷修复，
+  含 `livox` 回调类型、`FramePool` 并发用例等 8 类修复）推进；pin 在 `58e617f` 等于把
+  已知缺陷钉进基线。`403f408` 是 PR #8 合并后的 dev 头、CI 全绿，且本工作区 `build/` 里
+  的 `diesel_platform` 包就是它编出来的——换 pin 不引入任何未验证代码。
+- **`diesel_localization` 为什么 pin `7f4d81a`**：同一原则的延伸——pin 的是「跑通过 /
+  已评审的那一份」。本地那棵只走到 PR #11；dev 头多了 PR #12（文档口径）与 PR #13
+  （投影只作用于修正量）两轮已合修复，11 个 CI 作业全绿。
+- **反代 URL 不影响判定。** 检查脚本的 `normalize()` 会先剥掉 `https://<反代>/` 前缀，
+  所以清单写直连、检出走反代也不报「未入账」。但 `vcs import` **不剥前缀**：目录已存在
+  且 origin 与清单 URL 不同时直接 `Path already exists and contains a different repository`
+  并 exit 1。因此把检出 origin 统一改回直连，`scripts/import_repos.sh` 在新老机器
+  上都是幂等成功的。
+- **两仓均属组织公开仓。** 升级为私有后再改 URL，只是下载路径不同、不影响判定。
+- **`diesel_decision` / `diesel_robots` 入账的理由**：§4 要求「任何 fork 都要在元仓 `.repos`
+  里可见」。这两仓没有 `package.xml`，入账不增加可编译包，但整机 tag 必须能说清
+  「场上用的是哪一版决策文档 / 装配文档」。代价为零（`vcs import` 两个空仓）。
+- **`diesel_ml` 不入账的理由**：它是视觉模型训练工具仓（`src/` + `dataset/`，PRIVATE），
+  进 `.repos` 意味着每台实机/CI 都拉一份训练代码与数据目录结构；元仓的「可复现」只覆盖
+  运行期依赖，训练产物（权重）本来就不入库（与 2026-10-23 条目「二进制不得入产品源码仓」
+  的既有口径一致）。若日后 `diesel_vision_frontend` 的模型产物需要追溯到训练 commit，
+  再以 `model: <snapshot>` 的形式补入。
+
+Alternatives:
+
+- 保留 7 位短 SHA 并改 `check_repos_drift.sh` 做前缀比对：改比对逻辑=动一个已被 CI 与
+  decision 依赖的门禁语义，且短 SHA 本身仍有歧义风险；改清单成本更低、更符合 §5.1
+- `diesel_platform` 继续停 `58e617f`：与「本机跑的就是 `403f408`」矛盾，漂移检查会在
+  本工作区红；若改本地检出去迁就 `58e617f`，等于回退已知缺陷
+- `diesel_localization` 固定 `f48cbaa`（按「本机能跑的 commit」）：则立即与本地检出之外的
+  任何机器不一致，且丢掉 PR #13 的口径修复
+- `diesel_ml` 也入账：整机 tag 更「完整」，但把训练仓塞进运行期依赖清单
+
+Rejected:
+
+- 让漂移检查「容忍短 SHA」——门禁越宽松，漂移越容易藏
+- 把 `diesel_localization` 的清单 URL 写成 `ghproxy.net` 反代形式——反代只对作者本机可用，
+  且它只是下载路径不是仓库身份
+- 在 `diesel_ws` 里再加一份「本地 clone 列表」文档——两处清单必然再次漂移
+
+Consequences:
+
+- `vcs import --input .repos <干净目录>` 19 条全部拉通（含私有 `mvs-sdk`），
+  干净树上 `scripts/check_repos_drift.sh` → `19 条 pin 无 commit 漂移（未导入 0 项，未入账 0 项）`
+- 本工作区 `scripts/import_repos.sh` exit 0、同结论；负向自检（把 `diesel_platform` 改回
+  `58e617f`）→ 报漂移、exit 1
+- 全量 `scripts/colcon_build.sh`（`DIESEL_SKIP_PACKAGES="rmoss_cam rmoss_gz_cam"`）：
+  20 个包完成；`diesel_vision_frontend` 停在 configure（宿主未装 ONNX Runtime，既有约束），
+  其余为级联中止——**不是**本次 pin 变更引入的。因此「`diesel_localization@7f4d81a`
+  在本工作区编过」只在 `diesel_localization_core` 一层有证据，`_map` 因级联未跑
+- **仍未验证**：`.github/workflows/ci.yml` 的 `build-ros2` 作业并不执行 `vcs import`，
+  只在本仓自身跑 `colcon build`；`diesel_ws` 把 `src/` 列入 `.gitignore`，CI 检出后
+  `find . -name package.xml` 为空，作业永远跳过。「集成 CI：按 `.repos` 拉全量 → 全量 build」
+  （§6.4）仍是空的，需要另开任务补工作流——本次不顺手改 CI（超出 .repos 漂移范围）
+- 私有仓凭据：`mvs-sdk` 需 GitHub 凭据。本机 `~/.gitconfig` 已配
+  `credential.https://github.com.helper = !/usr/bin/gh auth git-credential`；全新机器需先
+  `gh auth login` 或 `gh auth setup-git`（`~/.gitconfig` 只读时该命令会失败，需手工加这条
+  helper 配置）。

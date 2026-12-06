@@ -75,25 +75,58 @@ repositories:
 
   # 自研仓：pin 到 dev 上已过 CI 的 commit。改这里必须同时改 VERSIONS.md，
   # 由 scripts/check_repos_drift.sh 校验工作区是否与清单一致。
-  # 顺序按依赖自下而上：interfaces（X2）→ platform（L1/L2）→ vision_frontend（L3）
-  # → vision_backend（L4）。
+  # 顺序按依赖自下而上：interfaces（X2）→ platform（L1/L2）→ localization（L2）
+  # → vision_frontend（L3）→ vision_backend（L4）→ navigation（L4）→ 文档仓（L5/R）。
   src/diesel_interfaces:
     type: git
     url: https://github.com/ZQU-Foray/diesel_interfaces.git
-    version: 752f8a4  # 视觉前后端契约 v0.1.0 草案（PR #5）
+    version: 752f8a4d420477504ffcdcece9a67d706ebde1ab  # 视觉前后端契约 v0.1.0 草案（PR #5）
 
+  # 2026-12-06 由 58e617f 前进到 403f408：58e617f 是 PR #7 的 dev 合并提交，此后
+  # dev 已被 PR #6、#8 推进，它既不是当前 dev 头，也不含 B0–B8 缺陷修复；403f408 是
+  # PR #8 合并后的 dev 头，`diesel_platform` 的 CI 全绿，且就是本工作区实际构建所对应的
+  # 代码（本仓 build/ 里的 diesel_platform 包即出自它）。
   src/diesel_platform:
     type: git
     url: https://github.com/ZQU-Foray/diesel_platform.git
-    version: 58e617f  # diesel 命名收敛（PR #7）；提供 diesel_platform_core
+    version: 403f4081ec5a3a60b29d584df850cd68824ca98e  # PR #8（B0–B8 缺陷修复）合并后的 dev；提供 diesel_platform_core
+
+  # 2026-12-06 新入账：本地 src/ 一直在用（remote 经 ghproxy.net 反代），但 .repos
+  # 从未声明（2026-11-12 条目留待 M4）。现 pin 到 dev 头 7f4d81a（PR #13 合并后，
+  # 11 个 CI 作业全绿）；此前本地检出的是 f48cbaa（已合 PR #11，是 dev 祖先，少两轮修复）。
+  # 本地 origin 原走反代；漂移检查按 URL 剥反代前缀后比对，两种写法判定一致。
+  src/diesel_localization:
+    type: git
+    url: https://github.com/ZQU-Foray/diesel_localization.git
+    version: 7f4d81ac268ef4f6a11e1681a426fe09b32f8a9d  # PR #13（可观性投影只作用于配准修正量）合并后的 dev
 
   # 视觉前后端分家后的两个仓：前端 = 检测 + PnP，后端 = 融合 + 跟踪 + 瞄准。
   src/diesel_vision_frontend:
     type: git
     url: https://github.com/ZQU-Foray/diesel_vision_frontend.git
-    version: ac11181  # 多目标检测抽象（Detector/registry）
+    version: ac11181eaa732750654ad5d7389ae5e374723436  # 多目标检测抽象（Detector/registry）
 
   src/diesel_vision_backend:
     type: git
     url: https://github.com/ZQU-Foray/diesel_vision_backend.git
-    version: b97bed6  # 多源融合与 WorldSnapshot（PR #10）
+    version: b97bed6c90e830ed6f4f988389621de976476255  # 多源融合与 WorldSnapshot（PR #10）
+
+  # 2026-12-06 新入账：导航寻路框架（L4），提供 1 个 colcon 包。
+  # pin dev 头 66c2e5a（PR #2 命名迁移合并后，已过 CI）。
+  src/diesel_navigation:
+    type: git
+    url: https://github.com/ZQU-Foray/diesel_navigation.git
+    version: 66c2e5a25b8998a2f961fa9389a8605ee6a146fa  # PR #2（diesel 命名迁移）合并后的 dev
+
+  # 以下两仓 dev 上 0 个 package.xml（纯文档仓），入账不增加可编译包，
+  # 只为落实 §4「任何 fork 都要在元仓 .repos 里可见」——整机 tag 必须能列出
+  # 场上的决策/装配文档版本。依据见 decision.md（2026-12-06）。
+  src/diesel_decision:
+    type: git
+    url: https://github.com/ZQU-Foray/diesel_decision.git
+    version: 490fde0604bad367d23d590cc27e897907a9b250  # L5 决策层文档仓；PR #1（diesel 命名迁移）合并后的 dev
+
+  src/diesel_robots:
+    type: git
+    url: https://github.com/ZQU-Foray/diesel_robots.git
+    version: 3311fe5d11bad7489dc646c24426430300c75d3b  # R 装配根文档仓；PR #2（视觉前后端分家改名）合并后的 dev
