@@ -182,18 +182,27 @@ jobs:
       # 全量构建必然产出多个 install/*/setup.bash（每个 ament_cmake 包一个）。
       # 只断言「>= 1」会被单个 setup.bash 蒙混过去，所以按包数复核：
       # 至少要让大多数包真的产出了构建结果。
+      # install/ 是合并布局：每个包的前缀平铺在 install/ 顶层，只有一个
+      # install/setup.bash。因此「setup.bash 个数」恒为 1，拿来做断言等于恒真。
+      # 改按包前缀复核：确实落进 install/ 的包不得少于实际声明构建的包数。
       - name: 复核构建产出
         shell: bash
         run: |
           set -eu
-          pkgs=$(find src -name package.xml | wc -l)
-          echo "src/ 下 package.xml：${pkgs}"
-          echo "install/ 顶层："; ls install | head -5
-          find install -name setup.bash | head -10
-          got=$(find install -name setup.bash | wc -l)
-          echo "install/ 下 setup.bash：${got}"
-          if [ "${got}" -eq 0 ]; then
-            echo "::error::集成 CI 没有产出任何构建结果"
+          expect=$(bash .github/ci/build.sh --list-expected | wc -l)
+          echo "预期落进 install/ 的包数：${expect}"
+          got=0
+          for name in $(bash .github/ci/build.sh --list-expected); do
+            if [ -f "install/${name}/local_setup.bash" ]; then
+              got=$((got + 1))
+            else
+              echo "::notice title=缺 install 前缀::${name} 没有产出 install 前缀"
+            fi
+          done
+          echo "实际落进 install/ 的包数：${got}"
+          test -f install/setup.bash
+          if [ "${got}" -lt "${expect}" ]; then
+            echo "::error::只有 ${got}/${expect} 个预期包产出了 install 前缀"
             exit 1
           fi
 

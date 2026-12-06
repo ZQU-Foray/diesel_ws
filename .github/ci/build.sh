@@ -24,6 +24,15 @@ set -euo pipefail
 DIESEL_WS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$DIESEL_WS_ROOT"
 
+# --list-expected：打印「磁盘上有、且没有被 DIESEL_SKIP_PACKAGES 排除」的包名。
+# 供工作流的「复核构建产出」步骤复用同一份清单，避免两边各写一遍推导逻辑。
+if [[ "${1:-}" == "--list-expected" ]]; then
+    colcon list --base-paths src --names-only 2>/dev/null | sort |
+        grep -vxF -f <(printf '%s\n' ${DIESEL_SKIP_PACKAGES:-diesel_vision_frontend} |
+                     grep -v '^$') || true
+    exit 0
+fi
+
 # ROS 的 setup.bash 会读 AMENT_TRACE_SETUP_FILES 等未定义变量，与本脚本的
 # `set -u` 冲突；只在 source 期间放开 nounset。
 set +u
