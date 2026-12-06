@@ -91,7 +91,15 @@ echo "== vcs import（按 .repos）"
 # CI 首两轮的实际表现正是这样：19 条里只有先抢到锁的 4 条成功
 # （diesel_decision / diesel_interfaces / diesel_robots / livox_sdk2），其余全挂。
 # 本地串行、src/ 已存在，所以复现不出来。
+env | grep -E '^(GIT|HOME|PWD|GH_|CI)=' | sort | sed 's/GH_TOKEN=.*/GH_TOKEN=***/'
+echo "pwd=$(pwd)"
+echo "vcs=$(command -v vcs)  version=$(python3 -c 'import vcstool,os;print(getattr(vcstool,"__version__","?"), os.path.dirname(vcstool.__file__))' 2>&1)"
+git config --global --list 2>/dev/null | grep -E "extraHeader|url\." | head -5 || true
+ls -la "$DIESEL_WS_ROOT/src" | head -5
 vcs import --workers 1 --input "$DIESEL_WS_ROOT/.repos" "$DIESEL_WS_ROOT" || true
+echo "== 导入后目录快照"
+for d in src third_party; do printf "%s: %s entries\n" "$d" "$(ls -1 "$DIESEL_WS_ROOT/$d" 2>/dev/null | wc -l)"; done
+ls -la "$DIESEL_WS_ROOT/src/diesel_localization" 2>/dev/null | head -4 || echo "(diesel_localization 不存在)"
 
 echo "== 实际 pin（vcs export --exact）"
 vcs export --exact "$DIESEL_WS_ROOT" | tail -n +2 || true
