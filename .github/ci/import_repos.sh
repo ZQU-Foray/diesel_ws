@@ -145,22 +145,29 @@ PY
 # "错误的替换" 且返回非零。先用 :- 取长度。
 echo "逐条导入：${#failed_pins[@]} 条失败"
 
-echo "== 实际 pin（vcs export --exact）"
-if command -v vcs >/dev/null 2>&1; then
-    vcs export --exact "$DIESEL_WS_ROOT" | tail -n +2 || true
-fi
 
 # ---- 逐条断言 .repos 的 pin 都落地 ----
 missing=()
+drift=()
 while IFS=$'\t' read -r path url version; do
     [[ -n "$path" ]] || continue
     # 断言的是「这一条路径自己的仓在不在」，而不是父目录：.repos 的键是
     # src/foo、third_party/foo 这样的子目录，只有 <目录>/.git 能说明它被拉下来了。
-    if [[ -e "$path/.git" ]]; then
-        echo "OK: $path"
-    else
+    if [[ ! -e "$path/.git" ]]; then
         missing+=("$path")
         echo "缺失: $path  ($url @ ${version:0:12})" >&2
+        continue
+    fi
+    # 目录在不算数：HEAD 必须就是 .repos 写的那条 pin，否则构建的是另一棵树。
+    # 不用 `vcs export --exact` 做这件事——它靠分支上游推断 remote，而这里的检出
+    # 是 detached 且未拉全分支，会整批报 "Could not determine remote"，
+    # 结果「未导入 19 项」却仍判通过，等于又一次假绿。
+    actual="$(git -C "$path" rev-parse HEAD 2>/dev/null || true)"
+    if [[ "$actual" != "$version" ]]; then
+        echo "漂移: $path  .repos=$version 实际=${actual:-无}" >&2
+        drift+=("$path")
+    else
+        echo "OK: $path  (${actual:0:12})"
     fi
 done < <(python3 - "$DIESEL_WS_ROOT/.repos" <<'PY'
 import sys
@@ -220,6 +227,14 @@ if [[ -f "$DIESEL_WS_ROOT/third_party/mvs_sdk/include/MvCameraControl.h" ]]; the
     echo "OK: third_party/mvs_sdk（私有仓）"
 else
     echo "::warning title=MVS SDK 未拉取::third_party/mvs_sdk 缺失（私有仓，需要凭据）。默认 DIESEL_BUILD_DRIVER_HIKVISION=OFF 走 stub，构建不需要它；本作业不会因此变红。" >&2
+fi
+
+# 漂移：目录在、但 HEAD 不是 .repos 的 pin。一条都不允许。
+if ((${#drift[@]})); then
+    for path in "${drift[@]}"; do
+        echo "错误：$path 的检出与 .repos 的 pin 不一致" >&2
+    done
+    fail=1
 fi
 
 # 除 MVS 外的所有 pin 都必须存在。

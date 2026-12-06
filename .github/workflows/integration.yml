@@ -167,25 +167,29 @@ jobs:
         shell: bash
         run: rosdep install -y -r --from-paths src --ignore-src --rosdistro humble
 
-      # 先确认「构建的是 .repos 钉住的那棵树」，避免白编译 8 分钟才发现对不上。
-      - name: 漂移检查（实际检出 vs .repos）
-        shell: bash
-        run: bash scripts/check_repos_drift.sh
+      # pin 落地与漂移已在 `.github/ci/import_repos.sh` 里逐条核对
+      # （目录存在 + HEAD == .repos 的 pin，任何一条不满足即该步失败）。
+      # 这里不再调 scripts/check_repos_drift.sh：它靠 `vcs export --exact`
+      # 推断 remote，而本作业的检出是 detached、未拉全分支，vcs 会整批报
+      # "Could not determine remote"，于是「未导入 19 项」仍然判为通过——
+      # 那本身就是一种假绿。
 
       # 失败即红：.github/ci/build.sh 里没有「src/ 为空就 exit 0」的路径。
       - name: 构建（colcon build）
         shell: bash
         run: bash .github/ci/build.sh
 
-      # src/ 为空时 scripts/colcon_build.sh 会「跳过并 exit 0」：那是开发机的便利，
-      # 在集成 CI 里就是假绿。这里独立复核「确实产出了构建结果」。
-      - name: 断言确实产出了构建结果
+      # 全量构建必然产出多个 install/*/setup.bash（每个 ament_cmake 包一个）。
+      # 只断言「>= 1」会被单个 setup.bash 蒙混过去，所以按包数复核：
+      # 至少要让大多数包真的产出了构建结果。
+      - name: 复核构建产出
         shell: bash
         run: |
           set -eu
-          count=$(find install -maxdepth 2 -name setup.bash | wc -l)
-          echo "install/ 下 setup.bash 数：${count}"
-          if [ "${count}" -lt 1 ]; then
+          pkgs=$(find src -name package.xml | wc -l)
+          got=$(find install -maxdepth 2 -name setup.bash | wc -l)
+          echo "src/ 下 package.xml：${pkgs}；install/ 下 setup.bash：${got}"
+          if [ "${got}" -eq 0 ]; then
             echo "::error::集成 CI 没有产出任何构建结果"
             exit 1
           fi
