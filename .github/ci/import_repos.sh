@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# CI 专用依赖导入：按 .repos 拉全量，并把「私有仓拉不到」降级为警告。
+#
+#   .github/ci/import_repos.sh
+#
+# 为什么单独一份而不改 scripts/import_repos.sh：
+#   后者是开发机入口，缺 MVS 就直接 exit 1 让人去配凭据，这是对的；
+#   CI 的默认构建走 stub（scripts/colcon_build.sh 把
+#   DIESEL_BUILD_DRIVER_LIVOX / DIESEL_BUILD_DRIVER_HIKVISION 都置 OFF），
+#   不需要 MVS 头文件。若照开发机的口径，没有凭据的 fork PR 会因为
+#   「缺一个构建根本不用的 SDK」变红——红得没有信息量。因此这里：
+#     1. third_party/mvs_sdk 尽力拉取，缺失只发 warning，不 exit 1；
+#     2. third_party/livox_sdk2 与 third_party/small_gicp 缺失仍然 exit 1
+#        （它们真的参与构建：small_gicp 由 colcon_build.sh 现场编译）；
+#     3. `|| true` 只用于区分「哪一项失败」，随后逐项断言，不吞掉失败。
+#
+# 必须在这里自己断言的三件事（少了就是假绿）：
+#   - src/ 下确实出现了 package.xml：`vcs import` 是「检出后 self-checkout」，
+#     真正的失败原因要靠它暴露；
+#   - 父仓的 submodule 已初始化并落在父仓记录的 pin 上：`vcs import` 只 checkout
+#     父仓，pb2025_sentry_nav 的 7 个 submodule（point_lio、livox_ros_driver2 等）
+#     不跟进来，colcon 就少了 7 个包而没人报错；
+#   - 本仓 .repos 的 19 条 pin 每条都在磁盘上落地（否则把「少拉了」当成了「本来就没有」）。
+#
+# 凭据（可选）：
+#   GH_OWNER（默认 ZQU-Foray）+ GH_TOKEN → 用 extraHeader 给
+#   https://github.com/<GH_OWNER>/ 注入 token，只作用于本脚本进程，
+#   不落盘、不打印。组织名不能换成用户名：改成 https://<user>@github.com/...
+#   时 GitHub 对私有仓会回 404 而不是用 token 认证。
+set -euo pipefail
+
+DIESEL_WS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+if ! command -v vcs >/dev/null 2>&1; then
+    echo "缺少 vcstool，请先安装：pip install vcstool" >&2
+    exit 1
+fi
+
+if [[ -n "${GH_TOKEN:-}" ]]; then
+    GH_OWNER="${GH_OWNER:-ZQU-Foray}"
+    printf -v GIT_CRED_HEADER 'AUTHORIZATION: basic %s' \
+        "$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+    export GIT_CONFIG_COUNT=1
+    export GIT_CONFIG_KEY_0="http.https://github.com/${GH_OWNER}/.extraHeader"
+    export GIT_CONFIG_VALUE_0="$GIT_CRED_HEADER"
+    echo "已注入 GitHub token（作用域：https://github.com/${GH_OWNER}/）"
+else
+    echo "未提供 GH_TOKEN：私有仓拉取会失败并降级为警告"
+fi
+
+cd "$DIESEL_WS_ROOT"
+
+# 先建顶层目录：vcs 不会为 third_party/ 本身建目录（只建 third_party/<repo>）。
+mkdir -p third_party
+
+echo "== vcs import（按 .repos）"
+vcs import --input "$DIESEL_WS_ROOT/.repos" "$DIESEL_WS_ROOT" || true
+
+echo "== 实际 pin（vcs export --exact）"
+vcs export --exact "$DIESEL_WS_ROOT" | tail -n +2 || true
+
+# ---- 逐条断言 .repos 的 pin 都落地 ----
+missing=()
+while IFS=$'\t' read -r path url version; do
+    [[ -n "$path" ]] || continue
+    # 断言的是「这一条路径自己的仓在不在」，而不是父目录：.repos 的键是
+    # src/foo、third_party/foo 这样的子目录，只有 <目录>/.git 能说明它被拉下来了。
+    if [[ -e "$path/.git" ]]; then
+        echo "OK: $path"
+    else
+        missing+=("$path")
+        echo "缺失: $path  ($url @ ${version:0:12})" >&2
+    fi
+done < <(python3 - "$DIESEL_WS_ROOT/.repos" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    data = yaml.safe_load(handle)
+for path, spec in data["repositories"].items():
+    print(f"{path}\t{spec['url']}\t{spec['version']}")
+PY
+)
+
+# ---- submodule：父仓 checkout 后必须跟到它记录的 pin ----
+submodules=0
+while IFS= read -r -d '' gitdir; do
+    repo="$(dirname "$gitdir")"
+    [[ -f "$repo/.gitmodules" ]] || continue
+    echo "初始化 submodule：${repo#"$DIESEL_WS_ROOT"/}"
+    git -C "$repo" submodule update --init --recursive
+    submodules=$((submodules + 1))
+
+    # `git ls-tree -r` 的 submodule 行是 "160000 commit <sha>\t<path>"：
+    # 第 2 列是固定字符串 commit，第 3 列才是 SHA。
+    # `git -C <父仓> rev-parse <sha>` 不穿越 submodule 的 gitlink，会静默失败，
+    # 所以校验必须在各个 submodule 目录里做。-q 在失败时不打印，这里先收集再统一报。
+    bad=()
+    while read -r _mode _type sub_sha _path; do
+        [[ "$_mode" == "160000" ]] || continue
+        if ! git -C "$repo/$_path" rev-parse -q --verify "${sub_sha}^{commit}" >/dev/null 2>&1; then
+            bad+=("${_path}@${sub_sha}")
+        fi
+    done < <(git -C "$repo" ls-tree -r HEAD)
+    if ((${#bad[@]})); then
+        echo "错误：${repo#"$DIESEL_WS_ROOT"/} 的 submodule 未解析到记录的 pin：${bad[*]}" >&2
+        exit 1
+    fi
+done < <(find "$DIESEL_WS_ROOT/src" -maxdepth 3 -name .git -prune -print0)
+echo "初始化了 ${submodules} 个带 submodule 的上游仓"
+
+# ---- 构建必需的依赖：缺一个就红 ----
+fail=0
+if [[ -d "$DIESEL_WS_ROOT/src/third_party/livox_sdk2" ]]; then
+    echo "错误：SDK 被导入到 src/，请检查 .repos 的键名与导入根目录" >&2
+    fail=1
+fi
+for required in third_party/livox_sdk2 third_party/small_gicp; do
+    if [[ -f "$DIESEL_WS_ROOT/$required/CMakeLists.txt" ]]; then
+        echo "OK: $required"
+    else
+        echo "错误：未找到 $required/CMakeLists.txt" >&2
+        fail=1
+    fi
+done
+
+# ---- 私有仓：缺了只警告 ----
+if [[ -f "$DIESEL_WS_ROOT/third_party/mvs_sdk/include/MvCameraControl.h" ]]; then
+    echo "OK: third_party/mvs_sdk（私有仓）"
+else
+    echo "::warning title=MVS SDK 未拉取::third_party/mvs_sdk 缺失（私有仓，需要凭据）。默认 DIESEL_BUILD_DRIVER_HIKVISION=OFF 走 stub，构建不需要它；本作业不会因此变红。" >&2
+fi
+
+# 除 MVS 外的所有 pin 都必须存在。
+for path in "${missing[@]:-}"; do
+    [[ -z "$path" || "$path" == "third_party/mvs_sdk" ]] && continue
+    echo "错误：.repos 中的 $path 未导入" >&2
+    fail=1
+done
+
+packages=$(find "$DIESEL_WS_ROOT/src" -name package.xml | wc -l)
+echo "src/ 下 package.xml 数：${packages}"
+if ((packages == 0)); then
+    echo "错误：vcs import 之后 src/ 下没有任何 package.xml" >&2
+    fail=1
+fi
+
+if ((fail != 0)); then
+    echo "依赖导入未通过上面列出的检查。" >&2
+    exit 1
+fi
+echo "依赖已导入。"

@@ -1,0 +1,182 @@
+# 集成 CI 的补充工作流（与 ci.yml 的 4 个通用作业分开）。
+#
+# 需求出处：README.md「接口」表 ——「集成 CI | 按 .repos 拉全量 → 全量 build → 集成测试」。
+#
+# 为什么要有这个作业：
+#   ci.yml 的 build-ros2 按组织模板「空仓库必须绿灯」的原则，先用
+#   `find . -name package.xml` 判断是不是 ROS 仓。本仓是元仓、零业务代码，
+#   src/ 又写在 .gitignore 里，CI 检出后必然找不到 package.xml，于是作业恒跳过，
+#   却显示为绿——构建状态是假的。
+#
+# 本作业不适用「空仓库跳过」：本仓的结构是已知的（.repos + scripts/ + src/ 由 vcs 生成），
+# 所以它不做探测，而是：
+#   1. 检查环境（Ubuntu 22.04 + ROS Humble）；
+#   2. 装 vcstool / colcon；
+#   3. rosdep 预检：按 .repos 取上游 package.xml 骨架装系统依赖（此时 src/ 还空着）；
+#   4. 按 .repos 拉全量，私有仓用 github.token，MVS 缺失只警告；
+#   5. 初始化上游仓自带的 submodule 并校验落在父仓记录的 pin 上；
+#   6. 全量 rosdep（对真实源码再跑一次，幂等）；
+#   7. 漂移检查：实际检出必须等于 .repos 的 pin，否则构建的是不在整机 tag 里的树；
+#   8. 构建，并断言「确实有包、确实产出了 install/」。
+# 任何一步失败，作业变红。
+name: Integration CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+concurrency:
+  group: integration-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    name: 集成构建（.repos 全量 → colcon build）
+    runs-on: ubuntu-22.04
+    container: ros:humble
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # ros:humble 镜像里默认就是 root；显式设 safe.directory，避免将来镜像变化后
+      # submodule 初始化因 dubious ownership 失败。
+      - name: 检查环境
+        shell: bash
+        run: |
+          set -eu
+          . /etc/os-release
+          if [ "${VERSION_ID}" != "22.04" ]; then
+            echo "::error::集成 CI 依赖 Ubuntu 22.04 + ROS Humble，当前 ${PRETTY_NAME}"
+            exit 1
+          fi
+          test -f /opt/ros/humble/setup.bash
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: 安装 vcstool 与 colcon
+        shell: bash
+        run: |
+          set -eu
+          apt-get update
+          apt-get install -y --no-install-recommends python3-pip python3-rosdep git
+          pip install --no-cache-dir vcstool colcon-common-extensions
+
+      - name: 初始化 rosdep
+        shell: bash
+        run: |
+          set -eu
+          if [ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]; then
+            rosdep init
+          fi
+          rosdep update --rosdistro humble --include-eol-distros
+
+      # rosdep 要在 vcs import 之前先跑一次：本仓检出时 src/ 为空。
+      # 按 .repos 把上游仓的 package.xml 铺成骨架即可——rosdep 静态读 package.xml，
+      # 不需要源码。这一步失败（例如私有仓取不到）不终止作业，由 import 之后的
+      # 全量 rosdep 兜底。
+      - name: rosdep 预检（按 .repos 取上游 package.xml）
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+
+          import yaml
+
+          with open(".repos", encoding="utf-8") as handle:
+              repos = yaml.safe_load(handle)["repositories"]
+
+          headers = {"Accept": "application/vnd.github+json"}
+          if os.environ.get("GH_TOKEN"):
+              headers["Authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
+
+          def fetch(url):
+              request = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return response.read()
+
+          total = 0
+          for path, spec in repos.items():
+              repo = "/".join(spec["url"].removesuffix(".git").split("/")[-2:])
+              # 单条仓失败（私有仓、网络抖动）只跳过它，不拖垮整步。
+              # pin 是 commit SHA；trees API 不接受裸 SHA，先解析成 tree SHA。
+              try:
+                  commit = yaml.safe_load(fetch(
+                      f"https://api.github.com/repos/{repo}/commits/{spec['version']}"))["commit"]
+                  tree = yaml.safe_load(fetch(
+                      f"https://api.github.com/repos/{repo}/git/trees/"
+                      f"{commit['tree']['sha']}?recursive=1"))["tree"]
+                  for entry in tree:
+                      if entry.get("type") != "blob" or not entry["path"].endswith("package.xml"):
+                          continue
+                      target = os.path.join(path, entry["path"])
+                      os.makedirs(os.path.dirname(target), exist_ok=True)
+                      with open(target, "wb") as handle:
+                          handle.write(fetch(
+                              f"https://raw.githubusercontent.com/{repo}/{spec['version']}/{entry['path']}"))
+                      total += 1
+              except (urllib.error.URLError, KeyError, TypeError, OSError) as error:
+                  print(f"::warning title=rosdep 预检跳过某个仓::{repo}：{error}")
+                  continue
+          print(f"铺了 {total} 个 package.xml 用于 rosdep 静态预检")
+          if total == 0:
+              sys.exit(1)
+          PY
+          rosdep install -y -r --from-paths src --ignore-src --rosdistro humble
+
+      # 私有仓（ZQU-Foray/mvs-sdk）用 github.token 拉；组织私有仓对 GITHUB_TOKEN 不可见，
+      # 所以拉不到是预期内的，脚本只发 warning，不红。其余 pin 缺一条就红。
+      - name: vcs import（按 .repos）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_OWNER: ${{ github.repository_owner }}
+        run: bash .github/ci/import_repos.sh
+
+      # import 之后的全量 rosdep：与预检的重复即是幂等。缺系统依赖在这里失败、作业变红。
+      - name: 安装 ROS 依赖（rosdep）
+        shell: bash
+        run: rosdep install -y -r --from-paths src --ignore-src --rosdistro humble
+
+      # 先确认「构建的是 .repos 钉住的那棵树」，避免白编译 8 分钟才发现对不上。
+      - name: 漂移检查（实际检出 vs .repos）
+        shell: bash
+        run: bash scripts/check_repos_drift.sh
+
+      # 失败即红：.github/ci/build.sh 里没有「src/ 为空就 exit 0」的路径。
+      - name: 构建（colcon build）
+        shell: bash
+        run: bash .github/ci/build.sh
+
+      # src/ 为空时 scripts/colcon_build.sh 会「跳过并 exit 0」：那是开发机的便利，
+      # 在集成 CI 里就是假绿。这里独立复核「确实产出了构建结果」。
+      - name: 断言确实产出了构建结果
+        shell: bash
+        run: |
+          set -eu
+          count=$(find install -maxdepth 2 -name setup.bash | wc -l)
+          echo "install/ 下 setup.bash 数：${count}"
+          if [ "${count}" -lt 1 ]; then
+            echo "::error::集成 CI 没有产出任何构建结果"
+            exit 1
+          fi
+
+      # TODO(集成 CI)：colcon test 待启用。
+      # 本地实测（onboard 宿主，44 个包里构建 43 个）现在没绿：ament_lint_* 与
+      # rmoss_gazebo 的 Python 测试在当前 pin 上并未全部通过。启用前必须先在
+      # `ros:humble` 环境里跑通 `colcon test` + `colcon test-result --verbose`；
+      # 不允许在这里放一个会失败、或会被 event handler 吞成绿色的测试步骤。
+      # 见 decision.md 2026-12-06「集成 CI 从静默跳过改为真实构建」条目。
