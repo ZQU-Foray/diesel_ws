@@ -83,7 +83,15 @@ echo "DIESEL_WS_ROOT=$DIESEL_WS_ROOT"
 
 
 echo "== vcs import（按 .repos）"
-vcs import --input "$DIESEL_WS_ROOT/.repos" "$DIESEL_WS_ROOT" || true
+# --workers 1 不是性能妥协，是正确性要求。
+# vcstool 默认按 CPU 数开 worker 线程并发 clone，而 GitClient.clone 的命令是
+# `git clone <url> '.'`——依赖进程的当前目录。多个 worker 并发时，先拿到锁的那个
+# 在正确目录里建仓，其余线程看到目标目录「已被别人占用」，git 就在错误的目录里执行，
+# 报 `destination path '.' already exists and is not an empty directory`。
+# CI 首两轮的实际表现正是这样：19 条里只有先抢到锁的 4 条成功
+# （diesel_decision / diesel_interfaces / diesel_robots / livox_sdk2），其余全挂。
+# 本地串行、src/ 已存在，所以复现不出来。
+vcs import --workers 1 --input "$DIESEL_WS_ROOT/.repos" "$DIESEL_WS_ROOT" || true
 
 echo "== 实际 pin（vcs export --exact）"
 vcs export --exact "$DIESEL_WS_ROOT" | tail -n +2 || true
