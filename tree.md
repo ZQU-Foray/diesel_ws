@@ -31,8 +31,10 @@
         └── ci.yml           复制自组织 CI 模板
 ```
 
-> 本仓为**初始化状态**：两个厂商 SDK 与 7 个上游 ROS 包 + `small_gicp` 已 pin；
-> 自研仓待接口冻结后加入 `src/`（M4）。
+> 本仓为**初始化状态**：两个厂商 SDK、7 个上游 ROS 包 + `small_gicp`，以及全部自研仓
+> （`diesel_interfaces`/`diesel_platform`/`diesel_localization`/`diesel_vision_frontend`/
+> `diesel_vision_backend`/`diesel_navigation`/`diesel_decision`/`diesel_robots`）已 pin 到
+> `src/`；`diesel_ml` 是训练仓，不入账（见 `decision.md` 2026-12-06）。
 
 ## 记录约束
 

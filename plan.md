@@ -15,8 +15,12 @@
     `accept.py ready` → `ready=PASS lidar_s=0.10 localization_s=0.94`
   - 未跑全量是因为宿主无 sudo，缺 `camera_info_manager`（`rmoss_cam` 需要），
     临时 `--packages-skip rmoss_cam rmoss_gz_cam`；补 `rosdep install` 后应恢复全量
-- [ ] 把当前 `diesel_navigation` fork 也作为 pin 项（M3）
+- [x] 把当前 `diesel_navigation` fork 也作为 pin 项（M3）
+  - 2026-12-06：与 `diesel_localization`/`diesel_decision`/`diesel_robots` 一并入账，
+    自研仓全部 pin 到 dev 上已过 CI 的完整 SHA，见 `decision.md` 同日条目
 - [ ] 搭集成 CI（按 `.repos` 拉全量 → 全量 build）
+  - 2026-12-06 核查：现 `build-ros2` 作业不执行 `vcs import`，且 `src/` 被 `.gitignore`，
+    CI 检出后无 `package.xml` ⇒ 作业恒跳过。**仍未落地**，需另开任务补工作流
 - [x] 写一键脚本（拉取 / 构建；启动待装配根）
 - [x] 命名门禁 `scripts/check_naming.sh`（Diesel 迁移，CI `naming` 作业）
   - 白名单逐条给理由：org 名、`foray_docs`、fork 后缀、战队文案/版权头、下位机两仓、
@@ -46,8 +50,8 @@ risk level:    L1
   实机镜像固定 `/opt/diesel/livox-sdk2`（通过 `DIESEL_LIVOX_SDK2_PREFIX` 覆盖）
 - 已删除的临时沙箱把 `small_gicp` 放在 `deps/`（本仓规范是 `third_party/`）；
   两者 commit 相同，漂移检查按 URL 比对，不把路径差异当漂移
-- 自研仓 `diesel_localization` 尚未入账：它的 pin 必须指向 `dev` 的 commit，
-  而实现还在未合分支上（diesel_localization PR #10），M4 再收
+- 自研仓 `diesel_localization` 已于 2026-12-06 入账（pin dev 头 `7f4d81a`），
+  2026-11-12 条目里「留 M4」的待办已了结
 - 海康 MVS SDK 开发机默认装到 `~/.cache/diesel-platform-prefix/mvs-sdk`；
   实机镜像固定 `/opt/diesel/mvs-sdk`（通过 `DIESEL_MVS_PREFIX` 覆盖）。
   传输层插件需从海康官方安装包补齐，`mvs-sdk` 仓内不含
@@ -68,6 +72,8 @@ Commit: （首次提交）
 - [x] 提供拉取 / 构建 / 环境脚本
 - [x] `.repos` pin 住上游 ROS 包与 `small_gicp`（沙箱实测 commit）
 - [x] `scripts/check_repos_drift.sh` 能识别 commit 漂移（负向自检：改一个 pin → exit 1）
+- [x] `.repos` 全量可在干净目录 `vcs import` 拉通，漂移检查干净（2026-12-06：19 条 pin，
+      0 未导入 / 0 未入账；此前自研仓写 7 位短 SHA，干净树会被判漂移）
 - [ ] 本仓能独立 `colcon build`（无代码时跳过）
 - [ ] CI 绿灯
 - [ ] 每个新增模块带独立可执行测试
@@ -77,3 +83,16 @@ Commit: （首次提交）
 视觉前后端分家完成后，`.repos` 首次 pin 自研仓：`diesel_interfaces@752f8a4`、
 `diesel_platform@58e617f`、`diesel_vision_frontend@ac11181`、`diesel_vision_backend@b97bed6`；
 `VERSIONS.md` 自研仓表改为新仓名。其余自研仓仍待接口冻结后逐项加入。
+
+## 2026-12-06 依赖漂移收口（I9）
+
+实测漂移：未导入 5 项、未入账 1 项（`diesel_localization`）。本轮：
+
+- 新增 `diesel_localization@7f4d81a`、`diesel_navigation@66c2e5a`、`diesel_decision@490fde0`、
+  `diesel_robots@3311fe5`；`diesel_platform` 由 `58e617f` 前进到 `403f408`
+  （理由见 `decision.md` 2026-12-06 条目，§6.3 要求）
+- 自研仓 pin 一律改成完整 40 位 SHA——短 SHA 会让干净工作区被判漂移
+- `diesel_ml` 不入账（训练仓）；本地两个检出（`diesel_localization`、`image_common`）
+  的 origin 由反代改回直连并对齐 pin
+- 验证：干净目录 `vcs import` 全拉通 → 漂移检查「19 条 pin 无 commit 漂移
+  （未导入 0 项，未入账 0 项）」；本工作区 `scripts/import_repos.sh` exit 0
