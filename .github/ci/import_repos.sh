@@ -60,8 +60,27 @@ fi
 
 cd "$DIESEL_WS_ROOT"
 
-# 先建顶层目录：vcs 不会为 third_party/ 本身建目录（只建 third_party/<repo>）。
-mkdir -p third_party
+# 必须先建出 .repos 里每条 pin 的目标目录，再 import。
+# vcstool 0.3.0 的 vcs_base.run_command：`if not os.path.exists(cwd): cwd = None`，
+# 而 GitClient.clone 的命令是 `git clone <url> '.'`。当目标目录（如全新的 src/foo）
+# 不存在时 cwd 变成 None，clone 就在**进程当前目录（仓库根）**里执行，报
+# `destination path '.' already exists and is not an empty directory`。
+# 开发机上 src/ 早就存在，所以这条只在干净检出（CI）里暴露。
+mkdir -p src third_party
+python3 - "$DIESEL_WS_ROOT/.repos" "$DIESEL_WS_ROOT" <<'PY'
+import os
+import sys
+
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    repos = yaml.safe_load(handle)["repositories"]
+for path in repos:
+    os.makedirs(os.path.join(sys.argv[2], path), exist_ok=True)
+print(f"预建 {len(repos)} 个目标目录")
+PY
+echo "DIESEL_WS_ROOT=$DIESEL_WS_ROOT"
+
 
 echo "== vcs import（按 .repos）"
 vcs import --input "$DIESEL_WS_ROOT/.repos" "$DIESEL_WS_ROOT" || true
@@ -162,6 +181,12 @@ if ((${#private_missing[@]})); then
 TIP
 fi
 
+if [[ ! -d "$DIESEL_WS_ROOT/src" ]]; then
+    echo "错误：$DIESEL_WS_ROOT/src 不存在，统计无意义" >&2
+    exit 1
+fi
+# 严格限定在 src/ 下统计：find . 会把 build/、install/ 或仓库自身的 package.xml
+# 也算进来，src/ 为空时也可能报出非零，等于自己制造假绿。
 packages=$(find "$DIESEL_WS_ROOT/src" -name package.xml | wc -l)
 echo "src/ 下 package.xml 数：${packages}"
 if ((packages == 0)); then
