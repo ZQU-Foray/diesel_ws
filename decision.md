@@ -342,3 +342,55 @@ Consequences:
   `credential.https://github.com.helper = !/usr/bin/gh auth git-credential`；全新机器需先
   `gh auth login` 或 `gh auth setup-git`（`~/.gitconfig` 只读时该命令会失败，需手工加这条
   helper 配置）。
+
+---
+
+## Decision
+
+Date: 2026-12-06
+
+Context:
+`diesel_interfaces` 的视觉前后端契约已从 `0.1.0 draft` 冻结为 `1.0.0 frozen`（PR #6，合入
+dev 头 `9235f49`，冻结本体是 `0c5e3d8`）。但本仓 `.repos` 里 `src/diesel_interfaces` 仍 pin 在
+`752f8a4`（v0.1.0 草案，PR #5）——这是上一轮「先入账、契约冻结后再前进」的时序遗留。
+下游目前都在用各自的内部表示（如 `diesel_vision_backend` 的
+`include/diesel_vision_backend/observation.hpp`，注释写明「字段语义与 protocol/vision.yaml 一一
+对应」，计划在 I8 接入 ROS 包后删除），契约类型本身还不驱动任何下游编译。
+
+Decision:
+`.repos` 的 `src/diesel_interfaces` 由 `752f8a4` 前进到 `9235f49`（PR #6 合并后的 dev 头），
+`VERSIONS.md` 自研仓表与「当前」小节的短 SHA 同步为 `9235f49`，`plan.md` 补一句后续说明。
+
+Reason:
+- (a) **pin 合并提交而不是冻结提交 `0c5e3d8`**：本仓既有口径是「pin dev 上已过 CI 的
+  commit」（见上一节 2026-12-06 条目对 `diesel_platform@403f408` 的处理——pin 的是 PR #8 的
+  合并提交而不是分支上的功能提交）。`0c5e3d8` 是功能分支上的提交，`9235f49` 才是 dev 上那个
+  被 CI 与评审覆盖过的状态；两者内容逐字相同，但没有理由让 `.repos` 去钉一个不在 dev 上、
+  将来也无法从 dev 线性追溯的提交。
+- (b) **现在推进不会破坏构建**：已 grep 全工作区，`diesel_platform` / `diesel_vision_frontend` /
+  `diesel_vision_backend` / `diesel_robots` / `diesel_navigation` / `diesel_decision` 没有任何一个
+  include `generated/vision.hpp`，也没有引用 `kVisionProtocolVersion`（全仓唯一命中就是
+  `generated/vision.hpp` 自身）。两次提交之间 `generated/` 下的**代码**只差版本号常量与注释：
+  枚举值、字段名、字段顺序、容量常量（`kVisionMax*`）一一未变；`protocol/vision.yaml` 的 163 行
+  改动全部是文档化缺失值语义（未解算时 NaN 而非 0、`frame_id` 不得空串等）与 status 词汇。
+  因此即使某仓将来直接 include 该头文件，也只有版本号会变。
+- (c) **pin 的语义变了**：以前 pin 的是一个「字段可自由增减、不承诺任何兼容」的草案——它随时
+  可能被推翻，pin 它只有「能 import 出来」的意义。现在 pin 的是一个 frozen 契约：加可选字段走
+  1.x，其余不兼容改动升 2.0+ 并给兼容期。`.repos` 这条 pin 从此承担「整机 tag 承诺的跨进程
+  接口版本」这一职责，而不只是「能拉下来一个仓」。
+
+Alternatives:
+- 继续 pin `752f8a4`：工作区自洽（漂移检查 EXIT=0），但整机 tag 记录的是一条已被作废的草案，
+  任何按 `.repos` 重建的工作区都会拿到 `kVisionProtocolVersion = "0.1.0"` 的头文件
+- pin 冻结提交 `0c5e3d8` 本身：语义上最「精确」，但打破「pin dev 上已过 CI 的 commit」的既有
+  口径，且与 `diesel_platform@403f408` 的处理方式不一致，一处两制
+- 等 I8 接入 ROS 包后再一起推进：把一次纯元数据的推进拖到有下游消费者之后，风险反而变大
+
+Rejected:
+- 顺手删掉 `diesel_vision_backend` 内部的 `Observation` 结构、改用它 include 生成出的头文件：
+  那是 I8 的工作（需要先接 ROS 包），混进 pin 变更会让一次「改清单」的 PR 变成接口重写
+
+Source:
+- PR #6（`diesel_interfaces` 视觉契约冻结为 v1.0.0）：dev 头 `9235f49` = 父提交 `752f8a4` + `0c5e3d8`
+- PR #5（`diesel_interfaces` v0.1.0 草案），即本轮被替换掉的那个 pin
+- 上一节 2026-12-06 条目（依赖漂移收口）与 2026-11-14 条目（自研仓首次入账）
