@@ -141,7 +141,9 @@ for path, spec in data["repositories"].items():
     print(f"{path}\t{spec['url']}\t{spec['version']}")
 PY
 )
-echo "逐条导入：$(( ${#failed_pins[@]:-0} )) 条失败"
+# 注意不能写 ${#failed_pins[@]:-0}：空数组上那是非法替换，bash 会报
+# "错误的替换" 且返回非零。先用 :- 取长度。
+echo "逐条导入：${#failed_pins[@]} 条失败"
 
 echo "== 实际 pin（vcs export --exact）"
 if command -v vcs >/dev/null 2>&1; then

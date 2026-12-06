@@ -96,6 +96,10 @@ jobs:
 
           import yaml
 
+          # 骨架目录必须落在 src/ 之外（见下方说明）。
+          skeleton_root = os.path.join(
+              os.environ.get("RUNNER_TEMP", "/tmp"), "rosdep-skeleton")
+
           with open(".repos", encoding="utf-8") as handle:
               repos = yaml.safe_load(handle)["repositories"]
 
@@ -122,7 +126,7 @@ jobs:
                   for entry in tree:
                       if entry.get("type") != "blob" or not entry["path"].endswith("package.xml"):
                           continue
-                      target = os.path.join(path, entry["path"])
+                      target = os.path.join(skeleton_root, path, entry["path"])
                       os.makedirs(os.path.dirname(target), exist_ok=True)
                       with open(target, "wb") as handle:
                           handle.write(fetch(
@@ -135,7 +139,11 @@ jobs:
           if total == 0:
               sys.exit(1)
           PY
-          rosdep install -y -r --from-paths src --ignore-src --rosdistro humble
+          # 骨架必须落在 src/ 之外：写进 src/<path>/ 会在真正的导入之前把目录占成
+          # 「非空的非 git 目录」，导入就只能跳过它们——这正是集成 CI 一直红、
+          # 且每次都「只有前几条成功」的原因。
+          rosdep install -y -r --from-paths "$RUNNER_TEMP/rosdep-skeleton" \
+              --ignore-src --rosdistro humble
 
       # 私有仓（ZQU-Foray/mvs-sdk）用 github.token 拉；组织私有仓对 GITHUB_TOKEN 不可见，
       # 所以拉不到是预期内的，脚本只发 warning，不红。其余 pin 缺一条就红。
