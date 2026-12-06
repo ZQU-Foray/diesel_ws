@@ -66,6 +66,14 @@ jobs:
           set -eu
           apt-get update
           apt-get install -y --no-install-recommends python3-pip python3-rosdep git
+          # 仿真相关包必须显式装：rmoss_gz_plugins 的 CMakeLists 直接
+          # find_package(ignition-gazebo6 REQUIRED / ignition-msgs8 / ignition-transport11)，
+          # 但它的 package.xml 没有声明这些依赖，rosdep 因此永远装不到它们——
+          # 缺了就是 configure 失败并把依赖它的 diesel_platform_core、
+          # loam_interface、livox_ros_driver2 一起 abort。
+          # Ubuntu 22.04 对应 Ignition Fortress（gz 6 / msgs 8 / transport 11）。
+          apt-get install -y --no-install-recommends \
+              libignition-gazebo6-dev libignition-msgs8-dev libignition-transport11-dev
           pip install --no-cache-dir vcstool colcon-common-extensions
 
       - name: 初始化 rosdep
