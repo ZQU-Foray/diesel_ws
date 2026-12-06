@@ -37,15 +37,25 @@ if ! command -v vcs >/dev/null 2>&1; then
 fi
 
 if [[ -n "${GH_TOKEN:-}" ]]; then
-    GH_OWNER="${GH_OWNER:-ZQU-Foray}"
+    # actions/checkout 会把 token 备份进 $RUNNER_TEMP 下的一份 git config，并在每个
+    # step 开头用 `http.<server>/.extraHeader=AUTHORIZATION: basic ***` 恢复它。
+    # 我们再叠一条 Authorization 头，GitHub 回
+    # `remote: Duplicate header: "Authorization"` + HTTP 400——首跑就是这么挂的。
+    # 所以先清掉继承来的 extraHeader，再用自己的（清空条目本身是合法的空操作）。
+    export GIT_CONFIG_COUNT=3
+    export GIT_CONFIG_KEY_0="http.https://github.com/.extraHeader"
+    export GIT_CONFIG_VALUE_0=""
+    export GIT_CONFIG_KEY_1="http.https://github.com.extraHeader"
+    export GIT_CONFIG_VALUE_1=""
+    # 这一条覆盖组织下所有仓：GITHUB_TOKEN 只能读本仓，私有仓的 404 由下面的
+    # 「缺失」断言暴露，届时提示改用只读 PAT（secret）而不是静默降级。
     printf -v GIT_CRED_HEADER 'AUTHORIZATION: basic %s' \
         "$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
-    export GIT_CONFIG_COUNT=1
-    export GIT_CONFIG_KEY_0="http.https://github.com/${GH_OWNER}/.extraHeader"
-    export GIT_CONFIG_VALUE_0="$GIT_CRED_HEADER"
-    echo "已注入 GitHub token（作用域：https://github.com/${GH_OWNER}/）"
+    export GIT_CONFIG_KEY_2="http.https://github.com/.extraHeader"
+    export GIT_CONFIG_VALUE_2="$GIT_CRED_HEADER"
+    echo "已注入 GitHub token（作用域：https://github.com/，已清除 checkout 遗留的 extraHeader）"
 else
-    echo "未提供 GH_TOKEN：私有仓拉取会失败并降级为警告"
+    echo "未提供 token：私有仓拉取会失败并降级为警告"
 fi
 
 cd "$DIESEL_WS_ROOT"
@@ -137,6 +147,20 @@ for path in "${missing[@]:-}"; do
     echo "错误：.repos 中的 $path 未导入" >&2
     fail=1
 done
+
+# 组织私有仓（GITHUB_TOKEN 读不到）必须给出可操作的提示：默认的 GITHUB_TOKEN
+# 只能读本仓，几个私有依赖会一起 404，看单条 404 很容易误判成仓名写错。
+private_missing=()
+for path in "${missing[@]:-}"; do
+    [[ -n "$path" ]] && private_missing+=("$path")
+done
+if ((${#private_missing[@]})); then
+    cat >&2 <<'TIP'
+::notice title=私有仓读不到::GITHUB_TOKEN 只能访问本仓。若上面「缺失」里包含
+  src/diesel_* 之类的组织私有仓，请给本仓配置一个有 repo 只读权限的 fine-grained PAT，
+  存为 secret 并在 workflow 里以 GH_TOKEN 传入；否则集成 CI 无法完成「按 .repos 拉全量」。
+TIP
+fi
 
 packages=$(find "$DIESEL_WS_ROOT/src" -name package.xml | wc -l)
 echo "src/ 下 package.xml 数：${packages}"
