@@ -80,7 +80,7 @@ repositories:
   src/diesel_interfaces:
     type: git
     url: https://github.com/ZQU-Foray/diesel_interfaces.git
-    version: 752f8a4d420477504ffcdcece9a67d706ebde1ab  # 视觉前后端契约 v0.1.0 草案（PR #5）
+    version: 9235f493cc8e57fc42c2fc5ae8ba37a83b28bdb2  # 视觉契约 v1.0.0 frozen（PR #6 合并后的 dev 头）
 
   # 2026-12-06 由 58e617f 前进到 403f408：58e617f 是 PR #7 的 dev 合并提交，此后
   # dev 已被 PR #6、#8 推进，它既不是当前 dev 头，也不含 B0–B8 缺陷修复；403f408 是
