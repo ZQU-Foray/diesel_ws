@@ -84,6 +84,9 @@ Commit: （首次提交）
 `diesel_platform@58e617f`、`diesel_vision_frontend@ac11181`、`diesel_vision_backend@b97bed6`；
 `VERSIONS.md` 自研仓表改为新仓名。其余自研仓仍待接口冻结后逐项加入。
 
+（2026-12-06 后续：视觉契约冻结为 v1.0.0 后 `diesel_interfaces` 已前进到 `9235f49`，
+见下一节与 `decision.md`。）
+
 ## 2026-12-06 依赖漂移收口（I9）
 
 实测漂移：未导入 5 项、未入账 1 项（`diesel_localization`）。本轮：
@@ -96,3 +99,6 @@ Commit: （首次提交）
   的 origin 由反代改回直连并对齐 pin
 - 验证：干净目录 `vcs import` 全拉通 → 漂移检查「19 条 pin 无 commit 漂移
   （未导入 0 项，未入账 0 项）」；本工作区 `scripts/import_repos.sh` exit 0
+- 视觉契约冻结（`diesel_interfaces` PR #6）后，`diesel_interfaces` 由 `752f8a4`（v0.1.0 草案）
+  前进到 `9235f49`（v1.0.0 frozen，PR #6 合并后的 dev 头）；理由见 `decision.md` 2026-12-06
+  「视觉契约冻结后推进 `.repos` pin」条目

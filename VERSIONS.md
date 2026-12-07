@@ -7,7 +7,7 @@
 
 - 整机 tag：尚未产生（M6）。
 - 第三方 pin：见下表，完整清单以 `.repos` 为准（2026-11-12 补入 7 个上游 ROS 包 + `small_gicp`）。
-- 自研仓 pin（2026-12-06 补全，自研仓全部入账）：`diesel_interfaces` `752f8a4`、
+- 自研仓 pin（2026-12-06 补全，自研仓全部入账）：`diesel_interfaces` `9235f49`、
   `diesel_platform` `403f408`、`diesel_localization` `7f4d81a`、`diesel_vision_frontend` `ac11181`、
   `diesel_vision_backend` `b97bed6`、`diesel_navigation` `66c2e5a`、`diesel_decision` `490fde0`、
   `diesel_robots` `3311fe5`（均为 dev 上已过 CI 的 commit；后两仓是纯文档仓）。
@@ -31,7 +31,7 @@
 
 | 仓 | commit | 层 | 说明 |
 |---|---|---|---|
-| `diesel_interfaces` | `752f8a4d420477504ffcdcece9a67d706ebde1ab` | X2 | 视觉契约 v0.1.0 草案（PR #5） |
+| `diesel_interfaces` | `9235f493cc8e57fc42c2fc5ae8ba37a83b28bdb2` | X2 | 视觉前后端契约 v1.0.0 frozen（PR #6）后的 dev 头；2026-12-06 由 `752f8a4` 前进 |
 | `diesel_platform` | `403f4081ec5a3a60b29d584df850cd68824ca98e` | L1 | PR #8（B0–B8 缺陷修复）后的 dev 头；2026-12-06 由 `58e617f` 前进 |
 | `diesel_localization` | `7f4d81ac268ef4f6a11e1681a426fe09b32f8a9d` | L2 | PR #13 后的 dev 头；2026-12-06 入账 |
 | `diesel_vision_frontend` | `ac11181eaa732750654ad5d7389ae5e374723436` | L3 | 检测 + PnP |
