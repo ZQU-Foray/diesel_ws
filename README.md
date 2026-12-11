@@ -70,7 +70,7 @@ DIESEL_MVS_PREFIX=/opt/diesel/mvs-sdk source scripts/env.sh
 |---|---|
 | `.repos` | 全部依赖清单，**pin commit** |
 | `VERSIONS.md` | 当前整机 tag 包含的各仓 commit |
-| 集成 CI | 按 `.repos` 拉全量 → 全量 build → 集成测试 |
+| 集成 CI | 按 `.repos` 拉全量 → 全量 build（`integration.yml`；集成测试待启用） |
 | 一键脚本 | 拉取 / 构建 / 启动 |
 
 ## 版本锁定：三层机制

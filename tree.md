@@ -27,8 +27,12 @@
 │   ├── livox_sdk2/          vcstool 拉取，不入库
 │   └── mvs_sdk/             vcstool 拉取（私有仓），不入库
 └── .github/
+    ├── ci/
+    │   ├── import_repos.sh  CI 专用依赖导入：按 .repos 拉全量，MVS 缺失只警告
+    │   └── build.sh         CI 专用构建：断言有包可编，跳过项记为「非通过」
     └── workflows/
-        └── ci.yml           复制自组织 CI 模板
+        ├── ci.yml           复制自组织 CI 模板（通用作业，空仓库必须绿灯）
+        └── integration.yml  集成 CI：.repos 全量 → colcon build（失败即红）
 ```
 
 > 本仓为**初始化状态**：两个厂商 SDK、7 个上游 ROS 包 + `small_gicp`，以及全部自研仓

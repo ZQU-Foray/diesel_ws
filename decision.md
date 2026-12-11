@@ -350,47 +350,104 @@ Consequences:
 Date: 2026-12-06
 
 Context:
-`diesel_interfaces` 的视觉前后端契约已从 `0.1.0 draft` 冻结为 `1.0.0 frozen`（PR #6，合入
-dev 头 `9235f49`，冻结本体是 `0c5e3d8`）。但本仓 `.repos` 里 `src/diesel_interfaces` 仍 pin 在
-`752f8a4`（v0.1.0 草案，PR #5）——这是上一轮「先入账、契约冻结后再前进」的时序遗留。
-下游目前都在用各自的内部表示（如 `diesel_vision_backend` 的
-`include/diesel_vision_backend/observation.hpp`，注释写明「字段语义与 protocol/vision.yaml 一一
-对应」，计划在 I8 接入 ROS 包后删除），契约类型本身还不驱动任何下游编译。
+
+`README.md` 的接口表写着「集成 CI：按 `.repos` 拉全量 → 全量 build → 集成测试」，但实际
+没有任何作业在做这件事。`.github/workflows/ci.yml` 的 `build-ros2` 按组织模板「空仓库必须
+绿灯」的原则，先 `find . -name package.xml` 判断是不是 ROS 仓；而本仓是元仓，`src/` 又写在
+`.gitignore` 里，CI 检出后找不到任何 `package.xml`，于是作业恒跳过，却显示为绿（实测
+19–22 秒 pass，一行代码都没编）。这是**假绿**：CI 的绿色只证明「没有文件需要检查」，
+不证明「`.repos` 钉住的这棵树能编」。
 
 Decision:
-`.repos` 的 `src/diesel_interfaces` 由 `752f8a4` 前进到 `9235f49`（PR #6 合并后的 dev 头），
-`VERSIONS.md` 自研仓表与「当前」小节的短 SHA 同步为 `9235f49`，`plan.md` 补一句后续说明。
+
+- **新建独立的 `.github/workflows/integration.yml`，不动 `ci.yml` 的 4 个通用作业**。
+  集成语义要求「全量 build 失败即红」，与模板的「空仓库必须绿灯」天然冲突；两条原则
+  放进同一个文件必然互相妥协，所以按作业而非按文件隔离。
+- 集成作业**不做探测**：本仓的结构是已知的（`.repos` + `scripts/`，`src/` 由 vcs 生成），
+  它自己 `vcs import`、自己装 rosdep、自己 `colcon build`，任何一步失败即红。
+- 私有仓（`third_party/mvs_sdk`）用 `github.token` 经 `extraHeader` 注入拉取，
+  **拉不到只发 warning、不红**。依据：默认构建 `DIESEL_LIVOX_SDK=OFF`、
+  `DIESEL_BUILD_DRIVER_HIKVISION=OFF` 走 stub，MVS 头文件不参与编译；而且组织私有仓对
+  `GITHUB_TOKEN` 不可见，fork PR 根本拿不到——让「缺一个构建不用的 SDK」把集成 CI 染红，
+  红得没有信息量。
+- `diesel_vision_frontend` 在 CI 里用 `--packages-skip` 跳过，并在 step summary 里
+  **显式列为「未构建 = 非通过」**，不是绿。原因见下面 Consequences 的 ONNX 实测。
+- `colcon test` **暂不启用**：当前 pin 上测试未全绿，workflow 里留 TODO 注释说明，
+  不放假通过。
+- 不缓存（ccache / apt / docker layer）：集成 CI 的价值是「干净机器上从零能编成」，
+  缓存会把「依赖没写进 `.repos`/rosdep」这类问题藏起来。首跑约 8–10 分钟，可接受。
 
 Reason:
-- (a) **pin 合并提交而不是冻结提交 `0c5e3d8`**：本仓既有口径是「pin dev 上已过 CI 的
-  commit」（见上一节 2026-12-06 条目对 `diesel_platform@403f408` 的处理——pin 的是 PR #8 的
-  合并提交而不是分支上的功能提交）。`0c5e3d8` 是功能分支上的提交，`9235f49` 才是 dev 上那个
-  被 CI 与评审覆盖过的状态；两者内容逐字相同，但没有理由让 `.repos` 去钉一个不在 dev 上、
-  将来也无法从 dev 线性追溯的提交。
-- (b) **现在推进不会破坏构建**：已 grep 全工作区，`diesel_platform` / `diesel_vision_frontend` /
-  `diesel_vision_backend` / `diesel_robots` / `diesel_navigation` / `diesel_decision` 没有任何一个
-  include `generated/vision.hpp`，也没有引用 `kVisionProtocolVersion`（全仓唯一命中就是
-  `generated/vision.hpp` 自身）。两次提交之间 `generated/` 下的**代码**只差版本号常量与注释：
-  枚举值、字段名、字段顺序、容量常量（`kVisionMax*`）一一未变；`protocol/vision.yaml` 的 163 行
-  改动全部是文档化缺失值语义（未解算时 NaN 而非 0、`frame_id` 不得空串等）与 status 词汇。
-  因此即使某仓将来直接 include 该头文件，也只有版本号会变。
-- (c) **pin 的语义变了**：以前 pin 的是一个「字段可自由增减、不承诺任何兼容」的草案——它随时
-  可能被推翻，pin 它只有「能 import 出来」的意义。现在 pin 的是一个 frozen 契约：加可选字段走
-  1.x，其余不兼容改动升 2.0+ 并给兼容期。`.repos` 这条 pin 从此承担「整机 tag 承诺的跨进程
-  接口版本」这一职责，而不只是「能拉下来一个仓」。
+
+- 把「跳过」与「通过」分开：`scripts/colcon_build.sh` 在 `src/` 为空时 `exit 0`，那是
+  开发机的便利；接进 CI 就是假绿。所以 `.github/ci/build.sh` 先断言「有包」，跑完再用
+  `comm` 算出「磁盘包数 − 实际构建包数」，差额非空就发 `::warning` 并写进 step summary。
+- 另起 `.github/ci/import_repos.sh` 而不改 `scripts/import_repos.sh`：开发机缺 MVS 应
+  `exit 1`（让人去配凭据），CI 应降级；同一份脚本两种口径会把条件判断写进开发路径。
+- 漂移检查放在构建**之前**：构建的是不在整机 tag 里的树，编译 8 分钟才发现没有意义。
+- `vcs import` 之后立刻断言三件事，否则就是另一种假绿：`src/` 下确有 `package.xml`；
+  父仓的 submodule 已初始化并落在父仓记录的 pin 上（`vcs import` 只 checkout 父仓，
+  `pb2025_sentry_nav` 的 7 个 submodule 不跟进来，colcon 会少 7 个包而没人报错）；
+  `.repos` 的 19 条 pin 每条都在磁盘上落地。
 
 Alternatives:
-- 继续 pin `752f8a4`：工作区自洽（漂移检查 EXIT=0），但整机 tag 记录的是一条已被作废的草案，
-  任何按 `.repos` 重建的工作区都会拿到 `kVisionProtocolVersion = "0.1.0"` 的头文件
-- pin 冻结提交 `0c5e3d8` 本身：语义上最「精确」，但打破「pin dev 上已过 CI 的 commit」的既有
-  口径，且与 `diesel_platform@403f408` 的处理方式不一致，一处两制
-- 等 I8 接入 ROS 包后再一起推进：把一次纯元数据的推进拖到有下游消费者之后，风险反而变大
+
+- 直接改 `ci.yml` 里的 `build-ros2`：模板会在上游更新，本仓偏离模板后每次同步都要手工
+  重放；而且该作业的探测逻辑对其他仓仍是对的。
+- 把 `src/` 从 `.gitignore` 移除、改成入库：等于把 19 个仓的源码复制进元仓，与「元仓零
+  业务代码」的定位直接冲突。
+- 用 `gh` CLI 或 PAT secret 拉私有仓：需要额外凭据运维，而 `github.token` 已经够用；
+  PAT 只能覆盖「非 fork」场景，fork PR 依然拿不到。
 
 Rejected:
-- 顺手删掉 `diesel_vision_backend` 内部的 `Observation` 结构、改用它 include 生成出的头文件：
-  那是 I8 的工作（需要先接 ROS 包），混进 pin 变更会让一次「改清单」的 PR 变成接口重写
 
-Source:
-- PR #6（`diesel_interfaces` 视觉契约冻结为 v1.0.0）：dev 头 `9235f49` = 父提交 `752f8a4` + `0c5e3d8`
-- PR #5（`diesel_interfaces` v0.1.0 草案），即本轮被替换掉的那个 pin
-- 上一节 2026-12-06 条目（依赖漂移收口）与 2026-11-14 条目（自研仓首次入账）
+- 把 `diesel_vision_frontend` 从构建里**直接删掉**：那会让「前端编不过」变成永久不可见。
+  现在是明确列出「未构建」，差额恒被打印。
+- 在 CI 里 `apt install onnxruntime-dev` 或从源码编 ONNX Runtime：前者在 Ubuntu 22.04
+  仓库里不存在，后者是 20 分钟以上的 C++ 大构建，且会引入一个不受 `.repos` 管控的版本。
+- 用 `continue-on-error: true` 包住 `colcon build`：这正是要修掉的假绿本身。
+
+Consequences:
+
+- **ONNX Runtime 实测结论（推翻了「pip 包装完就有 C++ 头文件」的假设）**：
+  `pip install onnxruntime` 的任何版本都**不包含** `onnxruntime_cxx_api.h`。
+  实测 1.16.3（wheel 解包，`onnxruntime/capi/` 下只有 `pybind` 的 `.so` 与
+  `libonnxruntime.so.*`）、1.18.1（无 Linux wheel）、1.19.2、1.22.0、1.23.2；
+  `onnxruntime-gpu` 1.17.3 在 PyPI 上不可得；无 sdist。所以
+  `ONNXRUNTIME_DIR=<site-packages>/onnxruntime/capi` **不能**让
+  `src/diesel_vision_frontend/CMakeLists.txt:11-24` 的 `find_path` 过 configure。
+  头文件只在 GitHub Release 的预编译包里，本机网络取不到（API 与 assets 均 404/reset）。
+  `--packages-skip` 因此是当前唯一诚实选项；将来要启用，需要 CI 镜像预置 ONNX Runtime
+  或把前端改成「无 ONNX 时降级为 stub」（属前端仓改动，不在本仓范围）。TODO 已写进
+  `.github/ci/build.sh` 与 workflow。
+- 本机完整验证（模拟检出：`git archive` 一份无 `src/` 的干净树）：
+  `vcs import` → `src/` 下 45 个 `package.xml`；漂移检查 →「19 条 pin 无 commit 漂移」；
+  `.github/ci/build.sh` → `BUILD_EXIT=0`，`Summary: 43 packages finished [7min 37s]`，
+  step summary 列出 `diesel_vision_frontend` 为未构建。
+- 负向自检：往 `src/diesel_navigation/src/astar_planner.cpp` 注入语法错误 →
+  `BUILD_EXIT=2`、`Failed <<< diesel_navigation`；把 `.repos` 里一条 URL 改成不存在的仓 →
+  `.github/ci/import_repos.sh` `exit 1`、`错误：.repos 中的 src/sdformat_tools 未导入`。
+- CI 实跑（PR #8，`ros:humble` 容器，run 47622411375，8m24s，绿）：
+  `src/` 下 45 个 `package.xml`；逐条导入 18/19 成功（仅 `third_party/mvs_sdk`
+  因组织私有仓对 `GITHUB_TOKEN` 不可见而缺，按设计降级为 warning）；
+  `Summary: 43 packages finished [5min 23s]`；产出复核「预期 43 / 实际 43」；
+  `diesel_vision_frontend` 以 `::warning` 显式列为未构建。
+- 容器内三处只在 CI 才暴露、已修掉的问题（本地都复现不出来）：
+  1. `actions/checkout` 把 token 写进工作区 `.git/config` 的
+     `http.https://github.com/.extraheader`，与脚本自注入的头叠加 →
+     `remote: Duplicate header: "Authorization"` + HTTP 400。改为先清掉本地条目。
+  2. rosdep 预检把上游 `package.xml` 骨架写进 `src/<path>/`，真正的导入看到
+     「非空且非 git 目录」只能跳过 —— 这才是「只有前几条成功」的真因。
+     骨架改放 `$RUNNER_TEMP/rosdep-skeleton`。
+  3. `vcs import` 在容器里即便 `--workers 1` 仍并发，且 clone 依赖进程当前目录。
+     改为逐条 `git init` + `fetch` + `checkout`，不依赖 vcstool 的并发行为。
+- `rmoss_gz_plugins` 的 `CMakeLists.txt` 直接 `find_package(ignition-gazebo6/msgs8/
+  transport11 REQUIRED)`，但 `package.xml` 未声明这些依赖，rosdep 永远装不到；
+  连带 `diesel_platform_core`、`loam_interface`、`livox_ros_driver2` 一起 abort。
+  属上游清单缺陷（应由上游修 `package.xml`），本仓 CI 显式装 Ubuntu 22.04 对应的
+  Ignition Fortress 开发包补齐环境。
+- `scripts/check_repos_drift.sh` 在 CI 里是空跑的：它靠 `vcs export --exact` 推断
+  remote，而集成作业的检出是 detached、只拉单个 pin，vcs 整批报
+  `Could not determine remote` → 19 条全计入「未导入」却仍打印「无漂移」并 exit 0。
+  改为在导入脚本里逐条比 `git rev-parse HEAD` 与 `.repos` 的 `version`；
+  `mvs_sdk` 未拉取时不参与该判定（否则会推翻「MVS 缺失只警告」的取舍）。

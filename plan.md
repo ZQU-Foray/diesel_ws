@@ -19,8 +19,25 @@
   - 2026-12-06：与 `diesel_localization`/`diesel_decision`/`diesel_robots` 一并入账，
     自研仓全部 pin 到 dev 上已过 CI 的完整 SHA，见 `decision.md` 同日条目
 - [ ] 搭集成 CI（按 `.repos` 拉全量 → 全量 build）
-  - 2026-12-06 核查：现 `build-ros2` 作业不执行 `vcs import`，且 `src/` 被 `.gitignore`，
-    CI 检出后无 `package.xml` ⇒ 作业恒跳过。**仍未落地**，需另开任务补工作流
+  - 2026-12-06 核查：原 `build-ros2` 作业不执行 `vcs import`，且 `src/` 被 `.gitignore`，
+    CI 检出后无 `package.xml` ⇒ 作业恒跳过，却显示为绿（假绿）
+  - 2026-12-06 已补 `.github/workflows/integration.yml` + `.github/ci/{import_repos,build}.sh`：
+    自己 `vcs import` → rosdep → 漂移检查 → 全量 build，构不成就红；
+    MVS 拉不到只警告（默认构建走 stub）
+  - 本机模拟检出实测：43/44 包通过，`diesel_vision_frontend` 因 CI 缺 ONNX Runtime C++
+    头文件（pip 的 wheel 不带）显式记为「未构建 = 非通过」；负向自检（注入编译错误）
+    `BUILD_EXIT=2` 变红
+  - 2026-12-06 CI 实跑（PR #8，run 47622411375）：`ros:humble` 容器内 8m24s 绿，
+    `src/` 45 个 `package.xml`、18/19 条 pin 导入成功（仅 MVS 降级警告）、
+    构建 `43 packages finished`、产出复核 43/43
+  - 仍待办：`colcon test` 未启用（当前 pin 上测试未全绿），workflow 里留 TODO；
+    `diesel_vision_frontend` 因缺 ONNX Runtime C++ 头文件显式列为未构建；
+    `rmoss_gz_plugins` 的 `package.xml` 漏声明 ignition 依赖（上游缺陷，待上游修）
+- [x] 集成 CI 的构建脚本与导入脚本（`.github/ci/`）
+  - `import_repos.sh`：token 注入不落盘、submodule 校验到父仓记录的 pin、
+    `.repos` 逐条断言落地、MVS 缺失降级
+  - `build.sh`：断言有包可编 + 默认 `--packages-skip diesel_vision_frontend` +
+    把「磁盘包数 − 实际构建包数」写进 step summary
 - [x] 写一键脚本（拉取 / 构建；启动待装配根）
 - [x] 命名门禁 `scripts/check_naming.sh`（Diesel 迁移，CI `naming` 作业）
   - 白名单逐条给理由：org 名、`foray_docs`、fork 后缀、战队文案/版权头、下位机两仓、
