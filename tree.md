@@ -32,7 +32,7 @@
     │   └── build.sh         CI 专用构建：包发现失败/空集/有包被跳过，一律判失败
     └── workflows/
         ├── ci.yml           复制自组织 CI 模板（通用作业，空仓库必须绿灯）
-        └── integration.yml  集成 CI：.repos 全量 → colcon build（失败即红）
+        └── integration.yml  集成 CI：.repos 全量 → colcon build（amd64 + arm64 矩阵，跑错架构即红）
 ```
 
 > 本仓为**初始化状态**：两个厂商 SDK、7 个上游 ROS 包 + `small_gicp`，以及全部自研仓
