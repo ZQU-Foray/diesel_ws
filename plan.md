@@ -39,6 +39,15 @@
     `diesel_vision_frontend` 在 CI 里无法编译，集成作业因此**预期为红**，
     直到镜像预置 ONNX Runtime 或前端支持无 ONNX 时降级；
     `rmoss_gz_plugins` 的 `package.xml` 漏声明 ignition 依赖（上游缺陷，待上游修）
+  - 2026-12-14 P0 双架构矩阵骨架（issue #19；分支 `feat/ci-matrix-arm64` 从
+    `fix/integration-ci@ae8dd9c` 切出，PR base 暂指 `fix/integration-ci`，等 #8 合入后
+    再 rebase 到 `dev`）：`amd64`(`ubuntu-22.04`) + `arm64`(`ubuntu-22.04-arm`) 矩阵、
+    `fail-fast: false`、每条腿首步断言 `dpkg --print-architecture`、`concurrency`
+    下移到 job 层并追加 `matrix.arch`；PR 只展开 amd64，push / workflow_dispatch
+    展开两腿；决策见 `decision.md` 同日「双架构集成矩阵」条目
+  - P0 未验证项：arm64 上 ignition 系列 apt / rosdep 是否齐备、
+    `diesel_vision_frontend` 在 aarch64 上能否编译。arm64 腿首次实跑要等工作流进入
+    默认分支（`workflow_dispatch` 的前提），且 PR 事件按设计只跑 amd64
 - [x] 集成 CI 的构建脚本与导入脚本（`.github/ci/`）
   - `import_repos.sh`：token 注入不落盘、submodule 校验到父仓记录的 pin、
     `.repos` 逐条断言落地、MVS 仅在未拉取时降级为警告
