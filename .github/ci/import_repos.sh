@@ -9,7 +9,8 @@
 #   DIESEL_BUILD_DRIVER_LIVOX / DIESEL_BUILD_DRIVER_HIKVISION 都置 OFF），
 #   不需要 MVS 头文件。若照开发机的口径，没有凭据的 fork PR 会因为
 #   「缺一个构建根本不用的 SDK」变红——红得没有信息量。因此这里：
-#     1. third_party/mvs_sdk 尽力拉取，缺失只发 warning，不 exit 1；
+#     1. third_party/mvs_sdk **未拉取**（目录里没有 .git）只发 warning，不 exit 1；
+#        一旦它被拉下来，就和别的 pin 一样受「HEAD≠pin 即漂移、即红」约束；
 #     2. third_party/livox_sdk2 与 third_party/small_gicp 缺失仍然 exit 1
 #        （它们真的参与构建：small_gicp 由 colcon_build.sh 现场编译）；
 #     3. `|| true` 只用于区分「哪一项失败」，随后逐项断言，不吞掉失败。
@@ -98,8 +99,22 @@ echo "== vcs import（按 .repos）"
 # 与其继续猜，不如用不依赖 vcstool 的确定性做法：逐条在目标目录里
 # `git init` + `remote add` + `fetch <pin>` + `checkout`，一次只跑一条，
 # 失败能定位到具体仓，也不会污染仓库根。
+# 只做「改 remote + 取 pin + 切到 pin」，不改目录归属；失败由 import_one 收拾。
+import_one_checkout() {
+    local target="$1" url="$2" version="$3"
+    git -C "$target" remote set-url origin "$url" || return 1
+    # 先按 pin 取（可能是 tag 或裸 SHA；裸 SHA 需要服务端允许单条 fetch），
+    # 取不到再退回拉全部分支——CI 不需要历史，但裸 SHA 不在默认 refspec 里。
+    if ! git -C "$target" fetch -q --depth 1 origin "$version" 2>/dev/null; then
+        git -C "$target" fetch -q --tags origin '+refs/heads/*:refs/remotes/origin/*' || return 1
+    fi
+    git -C "$target" checkout -q "$version" 2>/dev/null ||
+        git -C "$target" checkout -q FETCH_HEAD
+}
+
 import_one() {
     local path="$1" url="$2" version="$3" target="$DIESEL_WS_ROOT/$path"
+    local created=0
     mkdir -p "$target"
     # 只在空目录里初始化：重复执行脚本不该误删已有工作区。
     if [[ ! -d "$target/.git" ]]; then
@@ -107,17 +122,24 @@ import_one() {
             echo "跳过（非空且不是 git 仓）：$path" >&2
             return 1
         fi
-        git -C "$target" init -q
-        git -C "$target" remote add origin "$url"
+        git -C "$target" init -q || return 1
+        if ! git -C "$target" remote add origin "$url"; then
+            rm -rf "$target/.git"
+            return 1
+        fi
+        created=1
     fi
-    git -C "$target" remote set-url origin "$url"
-    # 先按分支取，pin 可能是 tag 或裸 SHA：fetch 裸 SHA 需要服务端允许，
-    # 失败时退回 `fetch --depth 1 origin <version>`（CI 不需要历史）。
-    if ! git -C "$target" fetch -q --depth 1 origin "$version" 2>/dev/null; then
-        git -C "$target" fetch -q --tags origin '+refs/heads/*:refs/remotes/origin/*' || return 1
+    if ! import_one_checkout "$target" "$url" "$version"; then
+        # 拉取失败时清掉「本次刚 init 出来的空壳 .git」。否则会留下一个 HEAD
+        # 不可解析的仓库，下游的缺失判定（只看 .git 在不在）就认它是「已拉取」，
+        # 漂移判定再判它 HEAD≠pin —— 私有仓无凭据这种**预期内**的缺失会被判红，
+        # 而「MVS 缺失只警告」的取舍就名存实亡。
+        # 只有「目录里没有 .git」才等于「未拉取」，这也正是漂移豁免的唯一条件。
+        if ((created)); then
+            rm -rf "$target/.git"
+        fi
+        return 1
     fi
-    git -C "$target" checkout -q "$version" 2>/dev/null ||
-        git -C "$target" checkout -q FETCH_HEAD || return 1
 }
 
 failed_pins=()
@@ -232,13 +254,17 @@ fi
 # 漂移：目录在、但 HEAD 不是 .repos 的 pin。一条都不允许。
 if ((${#drift[@]})); then
     for path in "${drift[@]}"; do
-        # MVS 已由上面的「私有仓缺失」分支降级为 warning；它连目录都没拉下来时
-        # HEAD 读不到，不能在这里再判一次红，否则降级形同虚设。
-        if [[ "$path" == "third_party/mvs_sdk" ]]; then
+        # MVS 的豁免只覆盖「根本没拉下来」：目录里没有 .git，才知道它是「缺凭据」。
+        # 一旦它落地成一个 git 检出，它就是一棵普通的工作树，HEAD 必须等于 .repos 的
+        # pin——「已拉到但 HEAD≠pin」是漂移，不是缺凭据，不能降级成 warning。
+        # 说明：没有 .git 的路径在上面的缺失判定里已经进 missing[]、不会进 drift[]，
+        # 所以这里的分支是防御性的；把条件写成「路径名 + 无 .git」而不是只写路径名，
+        # 是为了让豁免的语义与「未拉取」严格绑定。
+        if [[ "$path" == "third_party/mvs_sdk" && ! -d "$path/.git" ]]; then
             echo "::warning title=MVS SDK 未拉取::third_party/mvs_sdk 的 HEAD 无法核对（私有仓不可见），已降级。" >&2
             continue
         fi
-        echo "错误：$path 的检出与 .repos 的 pin 不一致" >&2
+        echo "错误：$path 的检出与 .repos 的 pin 不一致（已拉取但 HEAD≠pin，属漂移）" >&2
         fail=1
     done
 fi
