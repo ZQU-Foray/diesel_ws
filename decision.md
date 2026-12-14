@@ -615,3 +615,79 @@ Source:
 - PR #8 审阅 `6255933711`（CHANGES_REQUESTED，commit `c48309b`）
 - 本文件 2026-12-06「集成 CI（新工作流）」条目与「`diesel_interfaces` pin 前进」条目
 - `README.md`「接口」表；`plan.md` 集成 CI 段；`AGENTS.md`「README 是唯一需求来源」
+
+---
+
+## Decision
+
+Date: 2026-12-14
+
+Context:
+
+issue #19 要求把集成构建的架构从「只在 x86_64 上跑」改成「amd64 与 arm64 都是受支持
+的构建目标」。`integration.yml` 此前固定 `runs-on: ubuntu-22.04`，arm64 属于
+「没验证过」而不是「不支持」，而且没有任何东西会发现这件事——与 PR #8 修掉的
+「作业跳过却显示为绿」是同一类缺陷。本 PR 只做 issue #19 的 P0 骨架：矩阵、架构断言、
+并发键、作业名；不改 `.github/ci/*.sh`，不补 arm64 依赖，也不开 `diesel_vision_frontend`
+的真实编译。
+
+Decision:
+
+- 矩阵用 `include` 列出两条腿：`amd64` → `ubuntu-22.04`、`arm64` → `ubuntu-22.04-arm`；
+  `runs-on: ${{ matrix.runner }}`，作业名 `集成构建（${{ matrix.arch }}）`，
+  `fail-fast: false`。
+- 矩阵按事件在**展开阶段**筛选：`include` 由 `fromJSON(...)` 生成，PR 只有 amd64
+  一条腿，push 与 workflow_dispatch 两条腿都跑。不用 `continue-on-error`，也不用
+  job 级 `if` 把 arm64 腿变成 skipped：前者会把红灯吞成绿灯，后者会在 PR 检查列表里
+  留下一个含义模糊的 skipped 条目。
+- 每条腿的**第一步**断言 `dpkg --print-architecture == matrix.arch`，不一致即
+  `::error` + `exit 1`；断言放在 checkout 之前，不依赖工作区内容。
+- `concurrency` 从 workflow 层下移到 job 层，group 追加 `matrix.arch`：matrix 上下文
+  在 workflow 层不可用；而两条腿共享同一个 group 且 `cancel-in-progress: true`
+  会互相取消，表现为「随机只有一条跑完」。
+- `README.md` 接口表的需求行补「amd64 + arm64 双架构」，作为**需求变更**在 PR 正文
+  标注待追认；不把「集成测试」改成「待启用」，也不按实现现状放宽需求。
+
+Reason:
+
+- 架构断言是唯一能证明「arm64 真的跑在 arm64 上」的证据。runner label 拼错、Runner
+  池回落或将来换自建 Runner 时，作业会以 x86 跑完并报成 arm64 绿；没有断言就无法
+  区分「跑了」与「跑的是另一条腿」。
+- 事件级矩阵筛选把「PR 只跑一路」表达成矩阵本身的事实：不存在的腿不会被误读成
+  「跑过且绿」，也不会产生 skipped 噪音；push / dispatch 的两条腿则是完整覆盖。
+- `fail-fast: false` 是刻意的：一条腿失败不应该把另一条腿的信息一起抹掉。
+- 并发键带矩阵维度是必要的：同一 ref 上两条腿若共享 group，谁先启动谁取消谁，
+  结果不可预期。
+
+Alternatives:
+
+- PR 也跑双腿：覆盖更全，但单腿约 15–20 分钟，PR 反馈时间翻倍；issue #19 §设计 6
+  建议 P0 先只跑 amd64，待两腿稳定后再讨论。
+- job 级 `if: matrix.arch == 'amd64'` 在 PR 跳过 arm64 腿：矩阵仍展开两条，PR 检查
+  列表出现 skipped 的 arm64 条目；本 PR 选择在展开阶段就筛掉。
+- `workflow_dispatch` 加 `arch` 输入（issue #19 §设计 6 提到）：P0 不引入，dispatch
+  直接跑双腿；需要单腿时再作为后续增量。
+
+Rejected:
+
+- `continue-on-error: true` 包住 arm64 腿：把架构问题重新变回「绿但没验证」。
+- arm64 缺依赖时自动降级为 warning：与「跳过 ≠ 通过」冲突。
+- 交叉编译或 QEMU：issue #19 的非目标，牺牲真实性与速度。
+
+Consequences:
+
+- PR 检查列表只有 `集成构建（amd64）`；push 到 `dev`/`main` 与手动 dispatch 才会出现
+  两条腿，名字可区分。
+- arm64 腿首次实跑可能红在 ignition 系列 apt 包或 rosdep 上（**未验证**，属 issue #19
+  的 P1），红会落在明确步骤上；`diesel_vision_frontend` 在 aarch64 上能否编译同样
+  **未验证**（P2）。两者都不在 P0 的验证范围内。
+- 工作流进入默认分支之前 `workflow_dispatch` 不可用（GitHub 要求工作流存在于默认
+  分支），且本 PR 的 PR 事件按设计只展开 amd64，因此本 PR 只能验证到静态检查与
+  断言脚本的负向自检；arm64 腿的首次实跑要等 #8 与本 PR 合并。
+- `README.md` 需求行变更待仓库 owner 追认；追认前该行不作为实现依据。
+
+Source:
+
+- issue #19 §背景 / §设计 1、2、3、4、6 / §分阶段落地 P0 / §风险与未决问题
+- PR #8（`fix/integration-ci`，base `dev`，未合入）与「跳过 ≠ 通过」条目
+- 本文件 2026-12-14「集成 CI 的失败口径统一」条目
