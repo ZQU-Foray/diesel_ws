@@ -23,21 +23,27 @@
     CI 检出后无 `package.xml` ⇒ 作业恒跳过，却显示为绿（假绿）
   - 2026-12-06 已补 `.github/workflows/integration.yml` + `.github/ci/{import_repos,build}.sh`：
     自己 `vcs import` → rosdep → 漂移检查 → 全量 build，构不成就红；
-    MVS 拉不到只警告（默认构建走 stub）
-  - 本机模拟检出实测：43/44 包通过，`diesel_vision_frontend` 因 CI 缺 ONNX Runtime C++
-    头文件（pip 的 wheel 不带）显式记为「未构建 = 非通过」；负向自检（注入编译错误）
-    `BUILD_EXIT=2` 变红
-  - 2026-12-06 CI 实跑（PR #8，run 47622411375）：`ros:humble` 容器内 8m24s 绿，
-    `src/` 45 个 `package.xml`、18/19 条 pin 导入成功（仅 MVS 降级警告）、
-    构建 `43 packages finished`、产出复核 43/43
+    MVS 只有在**未拉取**时才降级为警告（已拉取但 HEAD≠pin 仍按漂移报错，默认构建走 stub）
+  - 本机模拟检出实测（2026-12-14 之前口径）：43/44 包通过，`diesel_vision_frontend`
+    因 CI 缺 ONNX Runtime C++ 头文件（pip 的 wheel 不带）被 `--packages-skip` 跳过；
+    负向自检（注入编译错误）`BUILD_EXIT=2` 变红
+  - 2026-12-06 CI 实跑（PR #8，run 47622411375，**改动前口径**）：`ros:humble` 容器内
+    8m24s 绿；`src/` 45 个 `package.xml`、18/19 条 pin 导入成功（仅 MVS 降级警告）、
+    构建 `43 packages finished`、产出复核 43/43。当时的绿建立在一个包被跳过的前提上，
+    2026-12-14 起同样输入会判红
+  - 2026-12-14 按审阅（review 6255933711）收口「跳过 ≠ 通过」：
+    包发现失败 / 包集为空 / 有包被跳过，`build.sh` 一律 `exit 1`；
+    `--list-expected` 与正式构建共用同一份推导且在 source ROS 之后执行；
+    workflow 的产出复核显式判空（`0 -lt 0` 不再可能恒真）；见 `decision.md` 同日条目
   - 仍待办：`colcon test` 未启用（当前 pin 上测试未全绿），workflow 里留 TODO；
-    `diesel_vision_frontend` 因缺 ONNX Runtime C++ 头文件显式列为未构建；
+    `diesel_vision_frontend` 在 CI 里无法编译，集成作业因此**预期为红**，
+    直到镜像预置 ONNX Runtime 或前端支持无 ONNX 时降级；
     `rmoss_gz_plugins` 的 `package.xml` 漏声明 ignition 依赖（上游缺陷，待上游修）
 - [x] 集成 CI 的构建脚本与导入脚本（`.github/ci/`）
   - `import_repos.sh`：token 注入不落盘、submodule 校验到父仓记录的 pin、
-    `.repos` 逐条断言落地、MVS 缺失降级
-  - `build.sh`：断言有包可编 + 默认 `--packages-skip diesel_vision_frontend` +
-    把「磁盘包数 − 实际构建包数」写进 step summary
+    `.repos` 逐条断言落地、MVS 仅在未拉取时降级为警告
+  - `build.sh`：断言包发现成功且非空 + 默认 `--packages-skip diesel_vision_frontend` +
+    跳过集非空即写 step summary 并 `exit 1`（跳过 ≠ 通过）
 - [x] 写一键脚本（拉取 / 构建；启动待装配根）
 - [x] 命名门禁 `scripts/check_naming.sh`（Diesel 迁移，CI `naming` 作业）
   - 白名单逐条给理由：org 名、`foray_docs`、fork 后缀、战队文案/版权头、下位机两仓、

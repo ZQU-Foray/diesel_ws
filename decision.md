@@ -422,8 +422,10 @@ Decision:
   `DIESEL_BUILD_DRIVER_HIKVISION=OFF` 走 stub，MVS 头文件不参与编译；而且组织私有仓对
   `GITHUB_TOKEN` 不可见，fork PR 根本拿不到——让「缺一个构建不用的 SDK」把集成 CI 染红，
   红得没有信息量。
-- `diesel_vision_frontend` 在 CI 里用 `--packages-skip` 跳过，并在 step summary 里
-  **显式列为「未构建 = 非通过」**，不是绿。原因见下面 Consequences 的 ONNX 实测。
+- `diesel_vision_frontend` 在 CI 里用 `--packages-skip` 跳过。跳过**不是绿**：
+  `build.sh` 把差额写进 step summary、发 `::error`，并让**作业本身失败**——
+  「编不了」当天就该红，而不是指望读者去翻摘要。原因见下面 Consequences 的
+  ONNX 实测，以及 2026-12-14 条目。
 - `colcon test` **暂不启用**：当前 pin 上测试未全绿，workflow 里留 TODO 注释说明，
   不放假通过。
 - 不缓存（ccache / apt / docker layer）：集成 CI 的价值是「干净机器上从零能编成」，
@@ -432,8 +434,9 @@ Decision:
 Reason:
 
 - 把「跳过」与「通过」分开：`scripts/colcon_build.sh` 在 `src/` 为空时 `exit 0`，那是
-  开发机的便利；接进 CI 就是假绿。所以 `.github/ci/build.sh` 先断言「有包」，跑完再用
-  `comm` 算出「磁盘包数 − 实际构建包数」，差额非空就发 `::warning` 并写进 step summary。
+  开发机的便利；接进 CI 就是假绿。所以 `.github/ci/build.sh` 先断言「包发现成功且非空」
+  （`src/` 缺失、`colcon list` 失败、零个包都 `exit 1`），跑完再比对「应构建集」与
+  「跳过集」，跳过集非空就写 step summary 并 `exit 1`。
 - 另起 `.github/ci/import_repos.sh` 而不改 `scripts/import_repos.sh`：开发机缺 MVS 应
   `exit 1`（让人去配凭据），CI 应降级；同一份脚本两种口径会把条件判断写进开发路径。
 - 漂移检查放在构建**之前**：构建的是不在整机 tag 里的树，编译 8 分钟才发现没有意义。
@@ -484,6 +487,11 @@ Consequences:
   因组织私有仓对 `GITHUB_TOKEN` 不可见而缺，按设计降级为 warning）；
   `Summary: 43 packages finished [5min 23s]`；产出复核「预期 43 / 实际 43」；
   `diesel_vision_frontend` 以 `::warning` 显式列为未构建。
+
+  > 本条与上一条「本机完整验证」都是 **2026-12-14 之前的口径**：当时 `build.sh` 对
+  > 「有包被跳过」只发 `::warning`、作业仍判绿。2026-12-14 起跳过即失败，同样的输入
+  > 会得到 `exit 1`（见下一条决策）。保留原文是为了留痕，不是现状描述。
+
 - 容器内三处只在 CI 才暴露、已修掉的问题（本地都复现不出来）：
   1. `actions/checkout` 把 token 写进工作区 `.git/config` 的
      `http.https://github.com/.extraheader`，与脚本自注入的头叠加 →
@@ -502,4 +510,100 @@ Consequences:
   remote，而集成作业的检出是 detached、只拉单个 pin，vcs 整批报
   `Could not determine remote` → 19 条全计入「未导入」却仍打印「无漂移」并 exit 0。
   改为在导入脚本里逐条比 `git rev-parse HEAD` 与 `.repos` 的 `version`；
-  `mvs_sdk` 未拉取时不参与该判定（否则会推翻「MVS 缺失只警告」的取舍）。
+  `mvs_sdk` 只有在**未拉取**（连 `.git` 都没有）时才豁免该判定，否则会推翻「MVS
+  缺失只警告」的取舍；已拉取但 HEAD≠pin 属于漂移，2026-12-14 起按失败处理。
+
+---
+
+## Decision
+
+Date: 2026-12-14
+
+Context:
+
+PR #8 的审阅（review `6255933711`，被审 commit `c48309b`）指出：本 PR 一边在文档里写
+「跳过 = 非通过」，一边让集成作业在「一个包都没枚举到」和「有包被跳过」两种情况下继续
+显示绿色。具体四处：
+
+1. `.github/ci/build.sh` 的 `--list-expected` 用 `2>/dev/null` 吞掉 colcon 的报错、
+   用 `|| true` 兜住失败、空清单也 `exit 0`，而且该分支位于 `source
+   /opt/ros/humble/setup.bash` **之前**。于是「colcon 拿不到包」被翻译成「预期 0 个包」，
+   与「实际 0 个包」比较时 `0 -lt 0` 为假，整步通过。
+2. 43/44 的实跑里 `diesel_vision_frontend` 被 `--packages-skip` 跳过，只写进
+   step summary，作业仍判绿；而 `decision.md` 写「不是绿」、`plan.md` 写「绿」，
+   两处文档自相矛盾。
+3. `README.md` 的需求行被改成「→ 集成测试 **（待启用）**」，即把唯一的验收标准改成
+   实现的现状。
+4. `decision.md` 用「集成 CI」条目**整块替换**了 base 旧条目（`9235f49` pin 前进的
+   依据），base 5 处 `9235f49` 在 head 变成 0 处，而 `plan.md`、`VERSIONS.md`、`.repos`
+   都还在引用它。
+5. `.github/ci/import_repos.sh` 的 MVS 豁免只看路径名：已拉取但 HEAD≠pin 也只发
+   warning，与「漂移即红」的口径不符。
+
+Decision:
+
+- `build.sh` 把「枚举」与「构建」期间的失败口径统一为**失败即非零**：
+  `src/` 缺失、`colcon list` 失败（不吞 stderr、不加 `|| true`）、枚举结果为空、
+  跳过集非空、跳过名单覆盖全部包，五种情况都 `exit 1`；跳过项仍写 step summary
+  与 `::error`（摘要用来说明红在哪，不承担判定）。
+- `--list-expected` 与正式构建**共用同一份推导**（`list_packages()`），并且同样在
+  `source` ROS 之后执行——清单不能是从「ROS 没 source、colcon 没跑起来」里得到的空集。
+- `integration.yml` 的「复核构建产出」步骤只推导一次清单、落盘复用；显式判空
+  （`expect == 0` 即 `::error` + `exit 1`），并保留 `install/setup.bash` 与
+  逐包 install 前缀复核。
+- `README.md` 恢复原需求「按 `.repos` 拉全量 → 全量 build → 集成测试」，
+  不为实现方便放宽需求。
+- `decision.md` 恢复被覆盖的 2026-12-06「`diesel_interfaces` pin 前进到 `9235f49`」
+  条目（与 base 逐字节一致），新条目改为在其后**追加**；同时把本条 2026-12-06
+  集成 CI 条目里「跳过只写摘要」的旧口径就地更正为「跳过即失败」，历史实跑数据
+  加注「改动前口径」。
+- MVS 豁免条件收紧为 `path == third_party/mvs_sdk && 目录无 .git`：只有「拉不到」
+  （凭据问题）才降级；已拉取但与 pin 不一致按漂移报错。检出失败时清掉半成品
+  `.git`，避免留下「有 `.git` 但 HEAD 不可解析」的空壳被误认为已拉取。
+
+Reason:
+
+- 「空集」不是「零个失败」：`0 -lt 0` 恒假，任何用包数比较做断言的检查都必须先
+  断言分母非零，否则构建状态与包发现能力脱钩。
+- 摘要不是判定：红绿由退出码决定。把「编不了」写进摘要而作业仍绿，读者不翻摘要
+  就永远看不到，等价于原来的假绿，只是多了一段文字。
+- `README.md` 是唯一需求来源：需求行若跟着实现走，PR 就永远无法被证伪。
+- 决策日志是留痕：覆盖式删除等于抹掉 `.repos` pin 前进的依据，而下游文档仍在
+  引用那个 commit；要改口径就追加，不改旧账。
+- 已拉取却与 pin 不一致，说明编译的是不在整机 tag 里的树，必须红；只有「拉不到」
+  才是凭据问题，才允许降级。
+
+Alternatives:
+
+- 保留 `--packages-skip` 并在摘要里注明（旧做法）：已证明没人读摘要，且与
+  `plan.md`/`decision.md` 的「非通过」表述冲突。
+- 在 workflow 里写死「预期 43 / 实际 43」：数字随 `.repos` 漂移而变化，
+  且与「跳过即失败」直接矛盾——43 是跳过 frontend 之后的数，不应该被当成目标。
+- 让 `--list-expected` 保持「空集返回空」、只在 workflow 判空：等于把同一条
+  不变式写在两个地方，任一处改坏都会重新变绿；现在脚本自身就不允许空集。
+
+Rejected:
+
+- `continue-on-error: true` 包住构建：这就是要修的假绿。
+- 把 `diesel_vision_frontend` 从 `src/` 里删掉：让「前端编不过」永久不可见。
+- 把 MVS 的漂移判定继续降级为 warning：会让「编译的不是 pin 的树」这种错误
+  继续以绿收场，与本 PR 的立意相反。
+
+Consequences:
+
+- 集成作业在 ONNX Runtime 进入 CI 镜像之前**预期为红**：红的原因会以
+  `::error title=有包未构建（判为失败）` 与 step summary 点名
+  `diesel_vision_frontend`，而不是安静地绿。
+- 负向自检（本地复制一份 worktree + stub `colcon_build.sh`，逐个场景跑）：
+  `src/` 缺失 → `--list-expected` 与正式构建都 `exit 1`；`src/` 存在但零个包 →
+  两者都 `exit 1`；`colcon` 枚举失败（stub 返回 3）→ stderr 原样透出、`exit 1`；
+  `DIESEL_SKIP_PACKAGES` 覆盖全部包 → `exit 1`；默认跳过 frontend → 摘要写全、
+  `::error`、`exit 1`；跳过名单不含任何包 → `exit 0`。
+- 该口径下「预期 43 / 实际 43」不再是绿色证据：它是「已经少了 1 个包」的状态，
+  只是当时没有被判失败。
+
+Source:
+
+- PR #8 审阅 `6255933711`（CHANGES_REQUESTED，commit `c48309b`）
+- 本文件 2026-12-06「集成 CI（新工作流）」条目与「`diesel_interfaces` pin 前进」条目
+- `README.md`「接口」表；`plan.md` 集成 CI 段；`AGENTS.md`「README 是唯一需求来源」
