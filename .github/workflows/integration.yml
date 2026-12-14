@@ -20,6 +20,12 @@
 #   8. 构建：包发现失败、包集为空、或还有包没被构建，一律判红（跳过 ≠ 通过），
 #      并断言确实产出了 install/。
 # 任何一步失败，作业变红。
+#
+# 架构（issue #19 P0）：同一份作业按矩阵在 amd64 与 arm64 各跑一条腿，
+# 每条腿的第一步断言 `dpkg --print-architecture`，跑错架构立即 exit 1。
+# PR 只跑 amd64（反馈速度），push / workflow_dispatch 两条腿都跑；
+# 取舍与「不得用 continue-on-error 隐去红灯」的理由见矩阵处的注释与
+# `decision.md` 2026-12-14「双架构集成矩阵」条目。
 name: Integration CI
 
 on:
@@ -29,20 +35,50 @@ on:
     branches: [main, dev]
   workflow_dispatch:
 
-concurrency:
-  group: integration-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
 jobs:
   integration:
-    name: 集成构建（.repos 全量 → colcon build）
-    runs-on: ubuntu-22.04
+    # 作业名带架构：否则 PR 检查列表里会出现两个同名作业，红了不知道是哪一路。
+    name: 集成构建（${{ matrix.arch }}）
+    strategy:
+      # 一个架构红，另一个仍要给出结论。默认 fail-fast: true 会让先失败的腿
+      # 直接取消另一条，等于只看得到一半信息。
+      fail-fast: false
+      matrix:
+        # 矩阵筛选按事件在展开阶段完成：PR 只有 amd64 一条腿，push 与
+        # workflow_dispatch 两条腿都跑。这是策略取舍（PR 反馈速度 vs 覆盖），
+        # 不是允许 arm64 跳过——arm64 腿从不出现在 PR 里，也就没有「绿但没跑」
+        # 的假象。刻意不用 continue-on-error：那会把 arm64 的红灯吞成绿灯，
+        # 与 PR #8 的「跳过 ≠ 通过」相反。
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"arch":"amd64","runner":"ubuntu-22.04"}]' || '[{"arch":"amd64","runner":"ubuntu-22.04"},{"arch":"arm64","runner":"ubuntu-22.04-arm"}]') }}
+    runs-on: ${{ matrix.runner }}
     container: ros:humble
     timeout-minutes: 120
+    # 并发键必须带架构，而且只能写在 job 层：matrix 上下文在 workflow 层的
+    # concurrency 里不可用。原先是 workflow 级 group，两条腿共享同一个 group 且
+    # cancel-in-progress: true，会互相取消（表现为「随机只有一条跑完」）。
+    # 放到 job 层后，同一架构的旧运行仍会被取消，跨架构互不影响。
+    concurrency:
+      group: integration-${{ github.workflow }}-${{ github.ref }}-${{ matrix.arch }}
+      cancel-in-progress: true
     steps:
+      # 矩阵展开后的第一件事：断言真实架构。label 写错、Runner 池回落或将来换
+      # 自建 Runner，都会让 arm64 腿实际跑在 x86 上却显示成「arm64 通过」——
+      # 这与 PR #8 修掉的「空集假绿」是同一类缺陷。
+      - name: 断言 Runner 架构
+        shell: bash
+        run: |
+          set -eu
+          expected='${{ matrix.arch }}'
+          actual="$(dpkg --print-architecture)"
+          echo "期望架构：${expected}；实际架构：${actual}"
+          if [ "${actual}" != "${expected}" ]; then
+            echo "::error title=架构不符::期望 ${expected}，实际 ${actual}"
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
