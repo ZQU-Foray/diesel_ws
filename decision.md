@@ -560,6 +560,11 @@ Decision:
 - MVS 豁免条件收紧为 `path == third_party/mvs_sdk && 目录无 .git`：只有「拉不到」
   （凭据问题）才降级；已拉取但与 pin 不一致按漂移报错。检出失败时清掉半成品
   `.git`，避免留下「有 `.git` 但 HEAD 不可解析」的空壳被误认为已拉取。
+- 缺失判定用 `-e` 而非 `-d`：文件型 `.git`（`git worktree add` 出来的检出）也算
+  「已拉取」；漂移循环里不再保留任何按路径名的豁免——没有 `.git` 的路径早已进
+  `missing[]`、不会进 `drift[]`。`import_one` 遇到文件型 `.git` 直接放行，不
+  `remote set-url`、不 `checkout`：那会改到**共享**父仓的 config 并把它的工作树
+  切走；这棵检出是否对齐，交给后面的 pin 校验照常判。
 
 Reason:
 
@@ -601,6 +606,9 @@ Consequences:
   `::error`、`exit 1`；跳过名单不含任何包 → `exit 0`。
 - 该口径下「预期 43 / 实际 43」不再是绿色证据：它是「已经少了 1 个包」的状态，
   只是当时没有被判失败。
+- 文件型 `.git`（git worktree）自检：worktree 对齐 pin → `exit 0`；worktree 的
+  HEAD≠pin → `exit 1` 并报「漂移」。修复前的版本在后者返回 0（`! -d .git` 把
+  worktree 误判成「未拉取」而降级成 warning），该假绿已消除。
 
 Source:
 

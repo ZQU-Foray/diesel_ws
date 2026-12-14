@@ -11,6 +11,7 @@
 #   「缺一个构建根本不用的 SDK」变红——红得没有信息量。因此这里：
 #     1. third_party/mvs_sdk **未拉取**（目录里没有 .git）只发 warning，不 exit 1；
 #        一旦它被拉下来，就和别的 pin 一样受「HEAD≠pin 即漂移、即红」约束；
+#        文件型 .git（`git worktree` 的检出）同样算「已拉取」，照常受 pin 校验；
 #     2. third_party/livox_sdk2 与 third_party/small_gicp 缺失仍然 exit 1
 #        （它们真的参与构建：small_gicp 由 colcon_build.sh 现场编译）；
 #     3. `|| true` 只用于区分「哪一项失败」，随后逐项断言，不吞掉失败。
@@ -118,6 +119,15 @@ import_one() {
     mkdir -p "$target"
     # 只在空目录里初始化：重复执行脚本不该误删已有工作区。
     if [[ ! -d "$target/.git" ]]; then
+        # 文件型 .git 是 `git worktree add` 出来的检出（.git 指向共享父仓的
+        # worktrees/<name>）。它已经是一棵检出：不能当空目录 init，更不能走
+        # import_one_checkout——`remote set-url origin` 改的是**共享**父仓的
+        # config，`checkout` 会把父仓的工作树切走，毁掉共享同一检出的其他人。
+        # 视为「已检出」直接放行；HEAD≠pin 由后面的漂移校验照常判红。
+        if [[ -e "$target/.git" ]]; then
+            echo "worktree（文件型 .git，已检出，跳过取数）：$path" >&2
+            return 0
+        fi
         if [[ -n "$(ls -A "$target" 2>/dev/null)" ]]; then
             echo "跳过（非空且不是 git 仓）：$path" >&2
             return 1
@@ -254,16 +264,10 @@ fi
 # 漂移：目录在、但 HEAD 不是 .repos 的 pin。一条都不允许。
 if ((${#drift[@]})); then
     for path in "${drift[@]}"; do
-        # MVS 的豁免只覆盖「根本没拉下来」：目录里没有 .git，才知道它是「缺凭据」。
-        # 一旦它落地成一个 git 检出，它就是一棵普通的工作树，HEAD 必须等于 .repos 的
-        # pin——「已拉到但 HEAD≠pin」是漂移，不是缺凭据，不能降级成 warning。
-        # 说明：没有 .git 的路径在上面的缺失判定里已经进 missing[]、不会进 drift[]，
-        # 所以这里的分支是防御性的；把条件写成「路径名 + 无 .git」而不是只写路径名，
-        # 是为了让豁免的语义与「未拉取」严格绑定。
-        if [[ "$path" == "third_party/mvs_sdk" && ! -d "$path/.git" ]]; then
-            echo "::warning title=MVS SDK 未拉取::third_party/mvs_sdk 的 HEAD 无法核对（私有仓不可见），已降级。" >&2
-            continue
-        fi
+        # 这里不再对 MVS 单独豁免：缺失判定用的是 `-e`（文件型 .git 也算已检出），
+        # 没有 .git 的路径上面已经进了 missing[]、根本不会进 drift[]。留着
+        # 「路径名 + ! -d .git」这种豁免只会让 worktree 的漂移被降级成 warning
+        # （.git 是文件时 -d 为假）——正是 t2 实测到的假绿形态。
         echo "错误：$path 的检出与 .repos 的 pin 不一致（已拉取但 HEAD≠pin，属漂移）" >&2
         fail=1
     done
