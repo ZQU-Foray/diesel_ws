@@ -13,11 +13,12 @@
 #   1. 检查环境（Ubuntu 22.04 + ROS Humble）；
 #   2. 装 vcstool / colcon；
 #   3. rosdep 预检：按 .repos 取上游 package.xml 骨架装系统依赖（此时 src/ 还空着）；
-#   4. 按 .repos 拉全量，私有仓用 github.token，MVS 缺失只警告；
+#   4. 按 .repos 拉全量，私有仓用 github.token，MVS 未拉取才只警告；
 #   5. 初始化上游仓自带的 submodule 并校验落在父仓记录的 pin 上；
 #   6. 全量 rosdep（对真实源码再跑一次，幂等）；
 #   7. 漂移检查：实际检出必须等于 .repos 的 pin，否则构建的是不在整机 tag 里的树；
-#   8. 构建，并断言「确实有包、确实产出了 install/」。
+#   8. 构建：包发现失败、包集为空、或还有包没被构建，一律判红（跳过 ≠ 通过），
+#      并断言确实产出了 install/。
 # 任何一步失败，作业变红。
 name: Integration CI
 
@@ -175,24 +176,34 @@ jobs:
       # 那本身就是一种假绿。
 
       # 失败即红：.github/ci/build.sh 里没有「src/ 为空就 exit 0」的路径。
+      # 包发现失败、包集为空、或有包被 SKIP 排除（目前只有 frontend）都 exit 1，
+      # 所以「少编了」不会以绿色收场。
       - name: 构建（colcon build）
         shell: bash
         run: bash .github/ci/build.sh
 
-      # 全量构建必然产出多个 install/*/setup.bash（每个 ament_cmake 包一个）。
-      # 只断言「>= 1」会被单个 setup.bash 蒙混过去，所以按包数复核：
-      # 至少要让大多数包真的产出了构建结果。
-      # install/ 是合并布局：每个包的前缀平铺在 install/ 顶层，只有一个
-      # install/setup.bash。因此「setup.bash 个数」恒为 1，拿来做断言等于恒真。
-      # 改按包前缀复核：确实落进 install/ 的包不得少于实际声明构建的包数。
+      # 按包前缀复核构建产出。install/ 是合并布局：每个包的前缀平铺在 install/
+      # 顶层，只有一个 install/setup.bash，所以「setup.bash 个数」恒为 1，
+      # 拿来做断言等于恒真；改成数「确实落进 install/ 的包前缀」。
+      #
+      # 清单只推导一次并落盘复用：同一份输入跑两遍，等于没复核。
+      # `--list-expected` 在包发现失败或包集为空时**自己就 exit 1**（不吐 0 行、
+      # 不吞 stderr），`set -eu` 会把失败带出去；下面再显式判空一次，
+      # 保证「0 个预期、0 个实现」这种恒真比较不可能出现。
       - name: 复核构建产出
         shell: bash
         run: |
           set -eu
-          expect=$(bash .github/ci/build.sh --list-expected | wc -l)
-          echo "预期落进 install/ 的包数：${expect}"
+          bash .github/ci/build.sh --list-expected > expected-packages.txt
+          expect=$(wc -l < expected-packages.txt)
+          echo "应构建的包数：${expect}"
+          if [ "${expect}" -eq 0 ]; then
+            echo "::error::应构建包清单为空：构建步骤不可能真的构建了任何包"
+            exit 1
+          fi
           got=0
-          for name in $(bash .github/ci/build.sh --list-expected); do
+          while IFS= read -r name; do
+            [ -n "${name}" ] || continue
             # 只看目录在不在，不假设前缀里必须叫哪种 setup 文件：
             # ament_cmake 与 ament_python 的前缀内容不同，写死文件名会误判。
             if [ -d "install/${name}" ]; then
@@ -200,17 +211,21 @@ jobs:
             else
               echo "::notice title=缺 install 前缀::${name} 没有产出 install 前缀"
             fi
-          done
-          echo "实际落进 install/ 的包数：${got}"
-          test -f install/setup.bash
+          done < expected-packages.txt
+          echo "落进 install/ 的包数：${got}"
+          if [ ! -f install/setup.bash ]; then
+            echo "::error::没有 install/setup.bash：colcon build 没有产出任何环境"
+            exit 1
+          fi
           if [ "${got}" -lt "${expect}" ]; then
-            echo "::error::只有 ${got}/${expect} 个预期包产出了 install 前缀"
+            echo "::error::只有 ${got}/${expect} 个应构建包产出了 install 前缀"
             exit 1
           fi
 
       # TODO(集成 CI)：colcon test 待启用。
-      # 本地实测（onboard 宿主，44 个包里构建 43 个）现在没绿：ament_lint_* 与
-      # rmoss_gazebo 的 Python 测试在当前 pin 上并未全部通过。启用前必须先在
-      # `ros:humble` 环境里跑通 `colcon test` + `colcon test-result --verbose`；
+      # 本地实测（onboard 宿主）现在没绿：ament_lint_* 与 rmoss_gazebo 的 Python 测试
+      # 在当前 pin 上并未全部通过。启用前必须先在 `ros:humble` 环境里跑通
+      # `colcon test` + `colcon test-result --verbose`；
       # 不允许在这里放一个会失败、或会被 event handler 吞成绿色的测试步骤。
-      # 见 decision.md 2026-12-06「集成 CI 从静默跳过改为真实构建」条目。
+      # 另注：`diesel_vision_frontend` 因缺 ONNX Runtime C++ 头文件仍被跳过，
+      # 本作业因此预期为红（跳过 ≠ 通过），见 decision.md 2026-12-06 / 2026-12-14 条目。
