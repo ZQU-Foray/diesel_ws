@@ -676,14 +676,18 @@ Rejected:
 
 Consequences:
 
-- PR 检查列表只有 `集成构建（amd64）`；push 到 `dev`/`main` 与手动 dispatch 才会出现
-  两条腿，名字可区分。
-- arm64 腿首次实跑可能红在 ignition 系列 apt 包或 rosdep 上（**未验证**，属 issue #19
-  的 P1），红会落在明确步骤上；`diesel_vision_frontend` 在 aarch64 上能否编译同样
-  **未验证**（P2）。两者都不在 P0 的验证范围内。
-- 工作流进入默认分支之前 `workflow_dispatch` 不可用（GitHub 要求工作流存在于默认
-  分支），且本 PR 的 PR 事件按设计只展开 amd64，因此本 PR 只能验证到静态检查与
-  断言脚本的负向自检；arm64 腿的首次实跑要等 #8 与本 PR 合并。
+- PR 事件的检查列表只有 `集成构建（amd64）`；push 到 `dev`/`main` 与手动 dispatch 才会
+  出现两条腿，名字可区分。注意 `pull_request.branches` 过滤的是 **base 分支**：本 PR
+  的 base 是 `fix/integration-ci`，不在 `[main, dev]` 里，所以 PR #20 自身不产生任何
+  检查；单腿行为要在 base 为 `main`/`dev` 的 PR 上才可见。
+- 2026-12-14 用 `workflow_dispatch` 在分支上实跑（run `49295212987`，commit
+  `99d3def`）：两条腿并发启动且作业名可区分；`dpkg --print-architecture` 分别输出
+  `amd64` / `arm64`；arm64 上 ignition 系列 apt、全量 rosdep 与 `vcs import` 全部
+  通过；两腿都构建出 43 个包后按「跳过 ≠ 通过」红在 `diesel_vision_frontend`——
+  这是 PR #8 的已知口径，不是矩阵回归。
+- `diesel_vision_frontend` 在 aarch64 上能否编译仍未验证（P2，它仍被跳过）；PR 事件
+  下的 amd64 单腿行为也仍未被实跑观察（不能为了观察它改 base）。`fail-fast: false`
+  与「两腿互不取消」已由上面两条腿并发启动、并发跑完证实。
 - `README.md` 需求行变更待仓库 owner 追认；追认前该行不作为实现依据。
 
 Source:

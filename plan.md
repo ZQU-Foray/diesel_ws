@@ -45,9 +45,13 @@
     `fail-fast: false`、每条腿首步断言 `dpkg --print-architecture`、`concurrency`
     下移到 job 层并追加 `matrix.arch`；PR 只展开 amd64，push / workflow_dispatch
     展开两腿；决策见 `decision.md` 同日「双架构集成矩阵」条目
-  - P0 未验证项：arm64 上 ignition 系列 apt / rosdep 是否齐备、
-    `diesel_vision_frontend` 在 aarch64 上能否编译。arm64 腿首次实跑要等工作流进入
-    默认分支（`workflow_dispatch` 的前提），且 PR 事件按设计只跑 amd64
+  - P0 首跑（2026-12-14，`workflow_dispatch` run `49295212987`，commit `99d3def`）：
+    两条腿并发启动、作业名可区分；架构断言分别输出 amd64 / arm64；arm64 上
+    ignition apt、全量 rosdep、`vcs import` 均通过；两腿各构建 43 包后按
+    「跳过 ≠ 通过」红在 `diesel_vision_frontend`（#8 已知口径，非矩阵回归）
+  - P0 仍未验证：`diesel_vision_frontend` 在 aarch64 上能否编译（仍被跳过，属 P2）；
+    PR 事件只跑 amd64 的行为要等 base 为 `main`/`dev` 的 PR 才可见——本 PR base 是
+    `fix/integration-ci`，`pull_request.branches` 按 base 过滤，PR #20 自身无检查
 - [x] 集成 CI 的构建脚本与导入脚本（`.github/ci/`）
   - `import_repos.sh`：token 注入不落盘、submodule 校验到父仓记录的 pin、
     `.repos` 逐条断言落地、MVS 仅在未拉取时降级为警告
